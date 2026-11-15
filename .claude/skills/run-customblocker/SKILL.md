@@ -13,11 +13,13 @@ This is the **only wired way to see the MV3 service-worker context**: the Claude
 pane can't load extensions, and Claude-in-Chrome is page-scoped (page console only).
 
 ## Prerequisites
-All testing runs on mini1, using an isolated extension copy. Its verified
-interpreter is `~/agentic-tooling-test-env/bin/python` (Playwright + Chromium).
+Use available Mini1 (`ssh mini`) or Mini2 (`ssh mini2`) with suitable OS/tools,
+without additional permission; preserve active work and use an isolated copy.
+The historical Mini1 interpreter is `~/agentic-tooling-test-env/bin/python`
+(Playwright + Chromium). Verify the selected host’s current paths before use.
 Do not launch test browsers on the owner's laptop.
 
-## Run (agent path)
+## Run (Mini1 example; substitute the selected host and verified paths)
 ```bash
 ssh mini 'cd ~/vault-ext && ~/agentic-tooling-test-env/bin/python .claude/skills/run-customblocker/driver.py --hold 6'
 ```
@@ -35,7 +37,7 @@ Options: `--headed` (visible Chromium — fallback if the SW never appears headl
 env `EXT_DIR=<dir>` (load a different unpacked extension, e.g. `casinoMalwareExtension`).
 
 For an isolated Windows guest browser launched by a separate fixture, reuse
-this driver on mini1 with `--connect-cdp http://127.0.0.1:<forwarded-port>`.
+this driver on the selected Mini with `--connect-cdp http://127.0.0.1:<forwarded-port>`.
 Pass `--extension-id` to select Vault when the browser also has built-in workers.
 It attaches to the existing default context, closes only pages it created,
 and leaves the remote browser/profile shutdown to its fixture launcher.
