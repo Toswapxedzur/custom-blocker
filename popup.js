@@ -723,6 +723,7 @@ function localFolderErrorText(error) {
 
 async function renderLocalFolderStatus() {
   if (!localFolderStatus) return;
+  setLocalFolderChooseButtonLabel("settings.localFolderChoose");
   // Desktop: the folder grant is native (the web view has no directory picker);
   // ask the host for the current grant and let __cbLocalFolderStatus render it.
   if (IS_NATIVE_DESKTOP) {
@@ -742,7 +743,6 @@ async function renderLocalFolderStatus() {
     return;
   }
   if (localFolderChooseButton) localFolderChooseButton.disabled = false;
-  setLocalFolderChooseButtonLabel("settings.localFolderChoose");
   try {
     const handle = await localFolderDbGet(LOCAL_FOLDER_ROOT_KEY);
     const metadata = await localFolderDbGet(LOCAL_FOLDER_META_KEY);
@@ -1214,6 +1214,14 @@ async function setLanguage(languageCode) {
   populateLanguageOptions();
   applyStaticTranslations();
   render();
+
+  // Folder labels reflect a live grant/permission state, rather than static
+  // copy. Refresh them in the new language without replacing that state.
+  if (state.isSettingsOpen) {
+    renderLocalFolderStatus().catch((error) => {
+      if (localFolderStatus) localFolderStatus.textContent = localFolderErrorText(error);
+    });
+  }
 
   if (state.isManualOpen) {
     loadManualContent().catch((error) => {
