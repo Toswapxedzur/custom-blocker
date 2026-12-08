@@ -20,6 +20,19 @@
     const match = String(location?.pathname || "").match(/^\/video\/(BV[0-9A-Za-z_-]{3,128})\/?$/i);
     return match ? { videoID: match[1] } : null;
   }
+
+  function cardSourceName(card, source) {
+    const identity = core.normalizedSourceIdentity("bilibili", source.href);
+    // Search cards put an empty avatar link before the named uploader link.
+    // Keep the verified source/pill anchor, but read its name from a label
+    // belonging to that same source rather than another person in the card.
+    for (const anchor of core.uniqueElements([source, ...core.selectorElements(card, 'a[href*="space.bilibili.com/"]')])) {
+      if (core.normalizedSourceIdentity("bilibili", anchor.href) !== identity) continue;
+      const name = core.firstText(anchor, [".bili-video-card__info--author", ".bili-video-card__av--author", "[aria-label]"]);
+      if (name) return name;
+    }
+    return core.compactText(source.textContent, 256);
+  }
   // Topics come only from the page's dedicated tag container (never from a
   // recommendation card). Bilibili has rendered them as /v/topic/ links and,
   // currently, as search-link chips (.tag-link) — accept both shapes.
@@ -76,9 +89,10 @@
           sourceKind: "creator",
           entryURL: entry.href,
           sourceURL: source.href,
-          sourceName: core.firstText(source, [".bili-video-card__info--author", "[aria-label]"]) || core.compactText(source.textContent, 256),
+          sourceName: cardSourceName(card, source),
           title: core.firstText(card, ['h1, h2, h3', '.title', '[title]']) || core.compactText(entry.getAttribute("title") || entry.textContent, 500),
-          text: core.firstText(card, ['[class*="desc"]', '[class*="description"]'], 16000),
+          // Generic "desc" matches also include hidden feedback/status UI.
+          text: core.firstText(card, [".bili-video-card__av--desc", ".bili-video-card__info--desc"], 16000),
           sourceIconURL: core.sourceIconFromVerifiedSource("bilibili", source, global.location.href),
           entryType: "video"
         });
