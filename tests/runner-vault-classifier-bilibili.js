@@ -57,6 +57,32 @@ const noUploader = videoCard({ videoID: "BV1abcdefgh1", title: "苦力怕来了�
 // The watch page's "up next" card (.video-page-card-small) → collected like a feed card.
 const related = videoCard({ videoID: "BV1relatedx1", title: "Related video", spaceID: "777", className: "video-page-card-small" });
 
+function searchGridCard({ videoID, ownLabel = true }) {
+  const entry = element({ tagName: "A", href: `https://www.bilibili.com/video/${videoID}/`, text: "Search video" });
+  const avatar = element({ tagName: "A", href: "https://space.bilibili.com/9191" });
+  const other = element({ tagName: "A", href: "https://space.bilibili.com/8888", queryAll: {
+    ".bili-video-card__av--author": [element({ text: "Another person" })]
+  } });
+  const owner = element({ tagName: "A", href: "https://space.bilibili.com/9191", text: "Search uploader · 2020年6月24日", queryAll: {
+    ".bili-video-card__av--author": [element({ text: "Search uploader" })]
+  } });
+  const feedback = element({ text: "Platform will process your feedback" });
+  const description = element({ text: "The actual video description" });
+  return element({
+    matches: [".bili-video-card"],
+    queryAll: {
+      'a[href*="/video/BV"]': [entry],
+      'a[href*="space.bilibili.com/"]': [avatar, other, ...(ownLabel ? [owner] : [])],
+      "h1, h2, h3": [element({ tagName: "H3", text: "Search video" })],
+      '[class*="desc"]': [feedback, description],
+      ".bili-video-card__av--desc": [description]
+    }
+  });
+}
+
+const searchGrid = searchGridCard({ videoID: "BV1searchgrid1" });
+const avatarOnly = searchGridCard({ videoID: "BV1avataronly1", ownLabel: false });
+
 // The watch page itself.
 const pageTitle = element({ tagName: "H1", text: "那些卖不出去的猫，都去了哪里？" });
 const pageRoot = element({ attrs: { id: "viewbox_report" }, query: { h1: pageTitle }, queryAll: { h1: [pageTitle] } });
@@ -78,7 +104,7 @@ const document = {
   querySelectorAll(selector) {
     if (selector === "#v_desc") return [description];
     if (selector === "#v_tag") return [tagContainer];
-    if (selector === ".bili-video-card") return [withUploader, noUploader];
+    if (selector === ".bili-video-card") return [withUploader, noUploader, searchGrid, avatarOnly];
     if (selector === ".video-page-card-small") return [related];
     if (selector === '.up-info-container .up-name[href*="space.bilibili.com/"]') return [upName];
     return [];
@@ -127,10 +153,15 @@ setTimeout(() => {
   const feed = byID("bilibili:video:BV16zhJ6KEht", "feed");
   const relatedFeed = byID("bilibili:video:BV1relatedx1", "feed");
   const page = byID("bilibili:video:BV16zhJ6KEht", "page");
+  const search = byID("bilibili:video:BV1searchgrid1", "feed");
+  const avatar = byID("bilibili:video:BV1avataronly1", "feed");
   const checks = {
     "feed card collected under its uploader": Boolean(feed && feed.entry.sourceID === "bilibili:creator:space:12345"),
     "creator name excludes the home card publication age": Boolean(feed && feed.entry.evidence.metadata.sourceName === "uploader 12345"),
     "related cards retain creator-name fallback": Boolean(relatedFeed && relatedFeed.entry.evidence.metadata.sourceName === "uploader 777"),
+    "search grid reads the same uploader's name after the empty avatar link, without the date": Boolean(search && search.entry.sourceID === "bilibili:creator:space:9191" && search.entry.evidence.metadata.sourceName === "Search uploader"),
+    "another person's label never replaces an avatar-only uploader": Boolean(avatar && avatar.entry.sourceID === "bilibili:creator:space:9191" && avatar.entry.evidence.metadata.sourceName === "space:9191"),
+    "search grid collects the video description instead of hidden feedback text": Boolean(search && search.entry.evidence.text === "The actual video description"),
     "feed card pilled on its own root, keyed by the video": observations.some((v) => v.root === withUploader && v.entryID === "bilibili:video:BV16zhJ6KEht" && v.creatorID === "bilibili:creator:space:12345" && v.kind === "card"),
     "uploader-less card is NOT collected (no verifiable source)": !collections.some((m) => m.entry?.entryID === "bilibili:video:BV1abcdefgh1"),
     "uploader-less card still gets a per-video pill": observations.some((v) => v.root === noUploader && v.entryID === "bilibili:video:BV1abcdefgh1" && v.creatorID === "bilibili:collab:video:BV1abcdefgh1" && v.title === "苦力怕来了！但是我们有……"),
