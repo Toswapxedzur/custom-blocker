@@ -33,7 +33,7 @@ function run({ tagging }) {
     matchTags: ["ytd-video-renderer"],
     query: { "#video-title": title },
     queryAll: {
-      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [video],
+      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
       "a[href^='/@']": [creator],
       "a[href]": [creator]
     }

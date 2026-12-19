@@ -26,15 +26,7 @@ const pages = new Map([
   ["/post/UgkxPage123", `<ytd-post-renderer><a href="/post/UgkxPage123"></a><div id="content-text">Currently viewed community post</div>${creator}</ytd-post-renderer>`]
 ]);
 
-const contract = `window.VaultClassifierExtensionContract = {
-  youtubeVideoIDFromURL(value, base) {
-    try {
-      const url = new URL(value, base);
-      if (url.pathname === "/watch") return url.searchParams.get("v");
-      return url.pathname.match(/^\\/(?:shorts|live)\\/([A-Za-z0-9_-]{11})/)?.[1] || null;
-    } catch { return null; }
-  }
-};`;
+const contract = fs.readFileSync(path.join(root, "vault-classifier-contract.js"), "utf8");
 const collector = fs.readFileSync(path.join(root, "vault-classifier-youtube.js"), "utf8");
 const selectors = ["ytd-video-renderer", "ytd-rich-item-renderer", "ytd-compact-video-renderer", "ytd-post-renderer", "ytm-shorts-lockup-view-model-v2"];
 const cases = [

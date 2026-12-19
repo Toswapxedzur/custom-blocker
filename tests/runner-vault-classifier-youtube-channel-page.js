@@ -27,7 +27,7 @@ const video = element({ href: "/watch?v=dQw4w9WgXcQ" });
 const card = element({
   query: { "#video-title": title },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [video],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
     "#metadata-line span": [],
     "a[href*='/channel/UC']": [],
     "a[href^='/@']": [],

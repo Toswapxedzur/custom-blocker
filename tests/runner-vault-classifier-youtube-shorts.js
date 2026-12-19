@@ -33,7 +33,7 @@ const video = element({ href: `/shorts/${shortsId}` });
 const card = element({
   query: { "#video-title": title },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [video],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
     "#metadata-line span": [],
     "#channel-name a[href*='/channel/UC']": [], "ytd-channel-name a[href*='/channel/UC']": [],
     "#owner a[href*='/channel/UC']": [], "ytd-video-owner-renderer a[href*='/channel/UC']": [],

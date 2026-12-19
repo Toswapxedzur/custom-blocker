@@ -41,7 +41,7 @@ const otherCreatorImage = element({
   closest: { "yt-lockup-metadata-view-model": otherAvatarMetadata }
 });
 const feedCardQueryAll = {
-  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"], a[href*="/live/"]': [video],
+  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
   "#metadata-line span": [],
   "#channel-name a[href*='/channel/UC']": [],
   "ytd-channel-name a[href*='/channel/UC']": [],

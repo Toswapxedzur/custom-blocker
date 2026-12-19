@@ -130,3 +130,6 @@ acceptance remain separate and pending. No second driver or runtime is required.
   page filter with a simulated desktop bridge. Run `node tests/youtube-tag-lifecycle.cjs`
   with jsdom 26.1.0 on NODE_PATH. Its exported exercise also checks native
   playback in an existing Chromium browser using a local fixture.
+- `youtube-card-enforcement.cjs` tests feed URL identity, fallback covers,
+  click interception during card reuse and title hydration. It uses the same
+  jsdom setup as the lifecycle suite and a simulated desktop bridge.

@@ -43,6 +43,28 @@
   let activePage = null;
   const watchHeadings = new WeakMap();
   const feedHeadings = new WeakMap();
+  // Only waiting cards are held, until the timer or an interrupted render.
+  const pendingHeadings = new Map();
+  // Reusing the same title is ambiguous while a lockup hydrates. Re-read
+  // the live DOM once it settles, even when the titles really are identical.
+  const SAME_TITLE_SETTLE_MS = 2500;
+  function stableReusedTitle(card, entryID, title) {
+    const candidate = pendingHeadings.get(card);
+    if (candidate?.entryID === entryID && candidate.title === title) {
+      return candidate.ready;
+    }
+    const next = { entryID, title, ready: false };
+    pendingHeadings.set(card, next);
+    setTimeout(() => {
+      if (pendingHeadings.get(card) !== next) return;
+      if (card.isConnected && collectionEnabled) {
+        next.ready = true;
+        collectCard(card);
+      }
+      if (pendingHeadings.get(card) === next) pendingHeadings.delete(card);
+    }, SAME_TITLE_SETTLE_MS);
+    return false;
+  }
   let collectionEpoch = 0;
   let lastWatchEvidenceFailure = "missing-watch-root";
   let sourceIconDebugEnabled = false;
@@ -141,16 +163,7 @@
   }
 
   function findVideoID(root) {
-    let links = root.querySelectorAll('a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"], a[href*="/live/"]');
-    // Some embedded renderers still expose only the earlier selector set.
-    if (!links.length) links = root.querySelectorAll('a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]');
-    // A playlist or tracking parameter can precede v on modern lockups.
-    if (!links.length) links = root.querySelectorAll('a[href*="/watch?"]');
-    for (const link of links) {
-      const id = C.youtubeVideoIDFromURL(link.getAttribute("href") || "", location.href);
-      if (id) return id;
-    }
-    return null;
+    return C.youtubeCardVideo(root, location.href)?.id || null;
   }
 
   function findPostID(root) {
@@ -384,23 +397,42 @@
     const entryType = cardEntryType(card, metadataLine);
     const heading = selectorElement(card, entryType === "post" ? ["#content-text", "#content #content-text"] : TITLE_SELECTORS);
     const title = compactText(heading?.textContent, 500);
-    if (!title) return null;
+    if (!title) {
+      pendingHeadings.delete(card);
+      return null;
+    }
     const source = resolveCardSource(card);
     const postID = entryType === "post" ? findPostID(card) : null;
     const videoID = postID ? null : findVideoID(card);
     const entryID = videoID ? `youtube:video:${videoID}` : (postID ? `youtube:post:${postID}` : null);
+    if (!videoID) pendingHeadings.delete(card);
     if (videoID) {
       // A recycled thumbnail can change before its title link or text. Keep
       // the new pill provisional until the title belongs to this entry.
-      const titleHref = heading.getAttribute?.("href") || heading.closest?.("a[href]")?.getAttribute("href");
+      const titleHref = heading.getAttribute?.("href") || heading.closest?.("a[href]")?.getAttribute("href")
+        || heading.querySelector?.("a[href]")?.getAttribute("href");
       const linkedVideo = titleHref && C.youtubeVideoIDFromURL(titleHref, location.href);
-      if (linkedVideo && linkedVideo !== videoID) return null;
-      const prior = feedHeadings.get(heading);
+      if (titleHref && linkedVideo !== videoID) {
+        pendingHeadings.delete(card);
+        return null;
+      }
+      const prior = feedHeadings.get(card);
       // Conversely, new text on the same heading can precede the URL.
       // Keep the existing verdict without resubmitting the ambiguous title.
-      if (prior?.entryID === entryID && prior.title !== title) return { pendingTitleFor: entryID };
-      if (prior && prior.entryID !== entryID && prior.title === title && prior.child === heading.firstChild) return null;
-      feedHeadings.set(heading, { entryID, title, child: heading.firstChild });
+      if (prior?.entryID === entryID && prior.title !== title) {
+        pendingHeadings.delete(card);
+        return { pendingTitleFor: entryID };
+      }
+      if (prior && prior.entryID !== entryID && prior.title === title) {
+        const tooltip = compactText(heading.getAttribute?.("title"), 500);
+        if (tooltip && tooltip !== title) {
+          pendingHeadings.delete(card);
+          return null;
+        }
+        if (!stableReusedTitle(card, entryID, title)) return null;
+      }
+      pendingHeadings.delete(card);
+      feedHeadings.set(card, { entryID, title });
     }
     const duration = selectorText(card, ["ytd-thumbnail-overlay-time-status-renderer span", ".ytd-thumbnail-overlay-time-status-renderer"], 64);
     const metadata = {
@@ -607,6 +639,7 @@
 
   function collectCard(card) {
     if (!collectionEnabled) {
+      pendingHeadings.delete(card);
       // During a status outage only invalidate obsolete bindings. Do not
       // collect a new title, creator or any other evidence.
       if (taggingEnabled && registeredCards.has(card)) {
@@ -617,7 +650,10 @@
       }
       return;
     }
-    if (isAdvertisement(card)) return TagUI?.forget?.(card);
+    if (isAdvertisement(card)) {
+      pendingHeadings.delete(card);
+      return TagUI?.forget?.(card);
+    }
     // Only the outermost card renders a pill. A stale timer (or a nested inner
     // renderer that slipped through) must never draw a second pill next to the
     // one the outer card already owns.
@@ -869,6 +905,7 @@
   });
   window.addEventListener("yt-navigate-finish", () => {
     reconcilePageRoot();
+    pendingHeadings.clear();
     collectedEntryIDs.clear();
     reportedDiagnostics.clear();
     reportedSourceIconDebugStages.clear();
@@ -893,9 +930,17 @@
         // refreshes the pilled card rather than duplicating a pill on the inner.
         const card = outermostCardOf(mutation.target);
         if (card) {
-          scheduleCardProcess(card, SOURCE_ICON_ATTRIBUTES.indexOf(mutation.attributeName) !== -1 ? 0 : 150);
+          const linkChanged = mutation.attributeName === "href";
+          scheduleCardProcess(card, linkChanged || SOURCE_ICON_ATTRIBUTES.includes(mutation.attributeName) ? 0 : 150);
         }
         continue;
+      }
+      if (pendingHeadings.size && mutation.removedNodes?.length) {
+        for (const card of pendingHeadings.keys()) {
+          if (!card.isConnected || Array.from(mutation.removedNodes).some(node => node.contains?.(card))) {
+            pendingHeadings.delete(card);
+          }
+        }
       }
       // New rows arriving during infinite scroll: register just the added cards.
       const added = mutation.addedNodes;
@@ -921,7 +966,7 @@
     subtree: true,
     attributes: true,
     characterData: true,
-    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "href", "is-ad", "is-promoted", "video-id", "is-active"]
+    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "href", "title", "is-ad", "is-promoted", "video-id", "is-active"]
   });
   if (document.documentElement) observeRenderedEvidence(document.documentElement);
   else document.addEventListener("DOMContentLoaded", () => observeRenderedEvidence(document.documentElement), { once: true });

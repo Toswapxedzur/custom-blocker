@@ -283,6 +283,16 @@
 
   function shownTags(state) { return decidedTags(state?.currentTags); }
 
+  // A click can precede both the mutation observer and the next paint. Read
+  // only evidence for its destination. Never start a request from a click.
+  function youtubeTargetTags(root, videoID) {
+    const entryID = "youtube:video:" + videoID;
+    const state = stateByRoot.get(root);
+    const tags = state?.entryID === entryID ? shownTags(state)
+      : decidedTags(sourceCache.get(boundedIdentity("youtube", entryID))?.tags);
+    return tags?.filter(tag => tag && !isSyntheticTag(tag)) ?? null;
+  }
+
   function tagsForCard(root) {
     const tags = shownTags(stateForCard(root));
     // Drop the "None" placeholder pill — custom rules only see real tags.
@@ -1232,5 +1242,5 @@
     removeState(state);
     if (state.kind !== "page") global.cbReapplyTagFilters?.(root);
   }
-  global.VaultClassifierTagUI = Object.freeze({ observe, clearPlatform, forget, setAvailable, rebindPage });
+  global.VaultClassifierTagUI = Object.freeze({ observe, clearPlatform, forget, setAvailable, rebindPage, youtubeTargetTags });
 })(typeof globalThis !== "undefined" ? globalThis : this);
