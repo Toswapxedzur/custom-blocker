@@ -33,7 +33,7 @@ function knownAuthorCard(handle, videoID) {
     matchTags: ["ytd-video-renderer"],
     query: { "#video-title": element({ text: `Title ${handle}` }) },
     queryAll: {
-      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [element({ href: `/watch?v=${videoID}` })],
+      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [element({ href: `/watch?v=${videoID}` })],
       "#metadata-line span": [],
       "a[href^='/@']": [handleLink],
       "a[href]": [handleLink]
@@ -45,7 +45,7 @@ const existingCard = knownAuthorCard("Existing", "aaaaaaaaaaa");
 
 // A card that renders before its creator link hydrates: initially no author.
 const hydratingQueryAll = {
-  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [element({ href: "/watch?v=bbbbbbbbbbb" })],
+  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [element({ href: "/watch?v=bbbbbbbbbbb" })],
   "#metadata-line span": [],
   "a[href^='/@']": [],
   "a[href]": []

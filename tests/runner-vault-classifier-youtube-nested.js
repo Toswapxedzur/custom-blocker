@@ -38,7 +38,7 @@ const inner = element({
   matchTags: ["ytd-rich-grid-media"],
   query: { "#video-title": titleEl },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [watchLink],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [watchLink],
     "#metadata-line span": [],
     "a[href^='/@']": [handleLink],
     "a[href]": [handleLink]
@@ -51,7 +51,7 @@ const outer = element({
   matchTags: ["ytd-rich-item-renderer"],
   query: { "#video-title": titleEl },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [watchLink],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [watchLink],
     "#metadata-line span": [],
     "a[href^='/@']": [handleLink],
     "a[href]": [handleLink]

@@ -64,7 +64,7 @@ const PLATFORM_GROUP_TYPES = [
 const CONTENT_BLOCK_PROFILES = Object.freeze({
   youtube: {
     media: "ytd-thumbnail, yt-thumbnail-view-model, yt-collection-thumbnail-view-model, ytd-playlist-thumbnail, ytm-thumbnail-cover",
-    links: /\/watch|\/shorts\//,
+    links: /\/watch\?|\/(?:shorts|live)\//,
     page: "#movie_player, ytd-player, #shorts-player, ytd-reel-video-renderer[is-active] #player-container, #player-container",
     pageScope: "document"
   },

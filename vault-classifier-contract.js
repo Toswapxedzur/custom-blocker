@@ -478,6 +478,18 @@
     }
   }
 
+  // The collector and feed rules must agree on which video a card represents.
+  // Keep DOM order even when list or tracking parameters precede v.
+  function youtubeCardVideo(root, base) {
+    const selector = 'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]';
+    for (const anchor of root.querySelectorAll(selector)) {
+      const href = anchor.getAttribute("href");
+      const id = youtubeVideoIDFromURL(href, base);
+      if (id) return { id, href };
+    }
+    return null;
+  }
+
   function youtubeVideoIDFromURL(value, base) {
     const parsed = parseYouTubeURL(value, base);
     if (!parsed || !(parsed.hostname === "youtube.com" || parsed.hostname.endsWith(".youtube.com"))) return null;
@@ -532,6 +544,7 @@
     isTrustedYouTubeURL,
     isTrustedCollectionURL,
     isTrustedSourceIconURL,
+    youtubeCardVideo,
     youtubeVideoIDFromURL,
     entryFingerprint,
     normalizeVideoTagsResponse,

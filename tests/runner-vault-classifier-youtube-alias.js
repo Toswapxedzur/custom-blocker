@@ -30,7 +30,7 @@ const handleLink = element({ href: "/@VisibleCreator", text: "Visible Creator" }
 // The owner block exposes both the channel/UC avatar link and the @handle name
 // link — as a real watch/owner section does.
 const cardQueryAll = {
-  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [video],
+  'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
   "#metadata-line span": [],
   "#channel-name a[href*='/channel/UC']": [channelLink],
   "a[href*='/channel/UC']": [channelLink],
@@ -48,7 +48,7 @@ const creatorOnlyHandle = element({ href: "/@CreatorOnly", text: "Creator Only" 
 const creatorOnlyCard = element({
   query: { "#video-title": creatorOnlyTitle },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [],
     "#metadata-line span": [],
     "a[href^='/@']": [creatorOnlyHandle],
     "a[href]": [creatorOnlyHandle],

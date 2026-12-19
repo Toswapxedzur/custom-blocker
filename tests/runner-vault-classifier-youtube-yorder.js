@@ -32,7 +32,7 @@ function card(handle, top) {
     top,
     query: { "#video-title": element({ text: `Title ${handle}` }) },
     queryAll: {
-      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [watch],
+      'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [watch],
       "#metadata-line span": [],
       "a[href^='/@']": [link],
       "a[href]": [link]

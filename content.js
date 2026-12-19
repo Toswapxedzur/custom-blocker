@@ -282,18 +282,14 @@ function getFeedCardHref(card, site) {
     return href || null;
   }
 
-  const link = card.querySelector(
-    [
-      'a#thumbnail[href^="/watch"]',
-      'a#thumbnail[href^="/shorts/"]',
-      'a.ytd-thumbnail[href^="/watch"]',
-      'a.ytd-thumbnail[href^="/shorts/"]',
-      'a[href^="/watch"]:not([href*="list="])',
-      'a[href^="/shorts/"]',
-      'a[href^="/post/"]'
-    ].join(", ")
-  );
-  return link?.getAttribute("href") ?? null;
+  const contract = globalThis.VaultClassifierExtensionContract;
+  if (contract) {
+    return contract.youtubeCardVideo(card, location.href)?.href
+      || card.querySelector('a[href^="/post/"]')?.getAttribute("href") || null;
+  }
+  // Feed rules can run before the classifier scripts have loaded.
+  return card.querySelector('a[href^="/watch?"],a[href^="/shorts/"],a[href^="/live/"],a[href^="/post/"]')
+    ?.getAttribute("href") || null;
 }
 
 function getPostCardElement(card) {
@@ -599,6 +595,18 @@ function cbFindMediaAll(card) {
   if (!profile) return [];
   let nodes;
   try { nodes = [...card.querySelectorAll(profile.media)]; } catch { return []; }
+  // On newer YouTube layouts the image link may be the only stable media
+  // boundary. Never cover the whole card or its correction controls.
+  if (profile === CONTENT_BLOCK_PROFILES.youtube) {
+    const contract = globalThis.VaultClassifierExtensionContract;
+    for (const link of card.querySelectorAll('a[href]')) {
+      if (!link.matches("a.ytLockupViewModelContentImage, a#thumbnail, a.ytd-thumbnail")
+          && !link.querySelector("img, picture, video")) continue;
+      if (!contract?.youtubeVideoIDFromURL(link.getAttribute("href"), location.href)) continue;
+      if (link.querySelector("h3, button, [role=button]") || link.closest("h3, #video-title")) continue;
+      if (!nodes.some(media => link.contains(media) || media.contains(link))) nodes.push(link);
+    }
+  }
   return nodes.filter((media) => !nodes.some((other) => other !== media && other.contains(media)));
 }
 
@@ -615,8 +623,32 @@ function cbIsInPillHost(el) {
   return false;
 }
 
-// One capture-phase interceptor stops a blocked card's video link (/watch,
-// /shorts/) and any black-panel click from navigating, across pointerdown/
+// Resolve tag rules for the actual clicked ID without changing the rendered
+// ledger, exposure timers or custom-rule priority while the card rehydrates.
+function cbYouTubeNavigationBlocked(link, videoID) {
+  const selector = PLATFORM_PROFILES.youtube.feed.cardSelectors.join(",");
+  let card = link.closest(selector);
+  if (!card) return null;
+  let parent;
+  while ((parent = card.parentElement?.closest(selector))) card = parent;
+  if (isPostCard(card)) return null;
+  const ui = window.VaultClassifierTagUI;
+  if (!ui) return null;
+  const opinions = new Map(cbVerdictLedger.get(card));
+  const tags = ui.youtubeTargetTags(card, videoID);
+  for (const filter of latestFeedFilters) {
+    if (filter.site !== "youtube" || !filter.tagFilter) continue;
+    opinions.delete(filter.id);
+    if (filter.enforce === false) continue;
+    if (tags === null ? filter.tagCoverUntilTagged : matchesTagFilter(filter.tagFilter, tags)) {
+      opinions.set(filter.id, { v: tags === null ? "dim" : filter.effectVerdict || "hide" });
+    }
+  }
+  return cbResolveCardVerdict(card, opinions) !== "show";
+}
+
+// One capture-phase interceptor stops blocked video links and black-panel
+// clicks from navigating, across pointerdown/
 // mousedown/click/auxclick (YouTube's lockup can navigate before `click`).
 // Author/channel links, tags and the pill stay live.
 let cbClickInterceptorInstalled = false;
@@ -624,12 +656,24 @@ function cbBlockNavEvent(e) {
   const t = e.target;
   if (!t || typeof t.closest !== "function") return;
   const card = t.closest('[data-cb-content-blocked="true"]');
-  if (!card || cbIsInPillHost(t)) return;
-  const inPanel = !!t.closest(".cb-block-panel");
-  const link = t.closest("a[href]");
+  if (cbIsInPillHost(t)) return;
+  const panel = t.closest(".cb-block-panel");
+  const inPanel = !!panel;
+  // Classic thumbnails wrap the link, so the panel can be its sibling.
+  const mediaLinks = panel?.parentElement?.querySelectorAll("a[href]");
+  const link = t.closest("a[href]") || (mediaLinks?.length === 1 ? mediaLinks[0] : null);
   const href = link ? (link.getAttribute("href") || "") : "";
   const profile = cbContentBlockProfile();
-  if (inPanel || (profile && profile.links.test(href))) {
+  let stop = !!card && (inPanel || profile?.links.test(href));
+  if (link && typeof CONTENT_BLOCK_PROFILES !== "undefined" && profile === CONTENT_BLOCK_PROFILES.youtube) {
+    const contract = globalThis.VaultClassifierExtensionContract;
+    if (contract) {
+      const id = contract.youtubeVideoIDFromURL(href, location.href);
+      if (id) stop = cbYouTubeNavigationBlocked(link, id) ?? stop;
+      else if (!inPanel) return;
+    }
+  }
+  if (stop) {
     e.preventDefault();
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
@@ -673,7 +717,12 @@ function cbUncoverMedia(media) {
 function dimElement(card) {
   if (!card) return;
   const medias = cbFindMediaAll(card);
-  if (medias.length === 0) return; // no thumbnail to black → skip, never black the whole card
+  if (getCurrentFeedSite() === "youtube") {
+    // If a thumbnail hydrates under a fallback link, retire the old cover.
+    for (const panel of card.querySelectorAll(".cb-block-panel")) {
+      if (!medias.includes(panel.parentElement)) cbUncoverMedia(panel.parentElement);
+    }
+  } else if (!medias.length) return;
   if (card.dataset.cbContentBlocked === "true"
       && medias.every((media) => media.querySelector(":scope > .cb-block-panel"))) return;
   card.dataset.cbContentBlocked = "true";
@@ -684,8 +733,12 @@ function dimElement(card) {
 // allow verdict (or the tag no longer qualifies) → restore the card instantly.
 function undimElement(card) {
   if (!card || card.dataset.cbContentBlocked !== "true") return;
-  const medias = cbFindMediaAll(card);
-  for (const media of medias.length > 0 ? medias : [card]) cbUncoverMedia(media);
+  if (getCurrentFeedSite() === "youtube") {
+    for (const panel of card.querySelectorAll(".cb-block-panel")) cbUncoverMedia(panel.parentElement);
+  } else {
+    const medias = cbFindMediaAll(card);
+    for (const media of medias.length > 0 ? medias : [card]) cbUncoverMedia(media);
+  }
   delete card.dataset.cbContentBlocked;
 }
 
@@ -768,8 +821,7 @@ function cbClearSourceEverywhere(source) {
 // hidden (hiding a dimmed card is no conflict) — until a custom rule's
 // allow(), which rescues the card from every group below it.
 // Returns "hide" | "dim" | "show".
-function cbResolveCardVerdict(card) {
-  const entry = cbVerdictLedger.get(card);
+function cbResolveCardVerdict(card, entry = cbVerdictLedger.get(card)) {
   if (!entry || entry.size === 0) return "show";
   // Platform verdicts are keyed by feed-filter id (`<group id>␟<line id>`);
   // priority is the group's, so resolve the group part.
@@ -1125,6 +1177,8 @@ async function applyFeedFilters(roots = null) {
   const activeFilters = currentSite
     ? latestFeedFilters.filter((filter) => filter?.site === currentSite)
     : [];
+
+  if (currentSite === "youtube" && activeFilters.some(filter => filter.tagFilter)) cbInstallClickInterceptor();
 
   // Candidates = live feed cards plus anything we previously hid, so cards stop
   // being hidden when their filter is removed even if they aren't re-listed.

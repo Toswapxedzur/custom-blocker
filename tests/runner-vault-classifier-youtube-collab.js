@@ -32,7 +32,7 @@ const metadataVM = element({ query: { ".ytContentMetadataViewModelMetadataRow": 
 const card = element({
   query: { "#video-title": title, "yt-content-metadata-view-model": metadataVM },
   queryAll: {
-    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]': [video],
+    'a#thumbnail[href], a#video-title-link[href], a[href*="watch?"], a[href*="/shorts/"], a[href*="/live/"]': [video],
     "#metadata-line span": [],
     // No creator link of any kind — the collaboration card omits them entirely.
     "#channel-name a[href*='/channel/UC']": [], "ytd-channel-name a[href*='/channel/UC']": [],
