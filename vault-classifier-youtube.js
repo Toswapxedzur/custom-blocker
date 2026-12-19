@@ -42,6 +42,7 @@
   let pageTimer = null;
   let activePage = null;
   const watchHeadings = new WeakMap();
+  const feedHeadings = new WeakMap();
   let collectionEpoch = 0;
   let lastWatchEvidenceFailure = "missing-watch-root";
   let sourceIconDebugEnabled = false;
@@ -381,12 +382,26 @@
     const metadataLine = Array.from(card.querySelectorAll("#metadata-line span"))
       .map((item) => compactText(item.textContent, 128)).filter(Boolean).slice(0, 3);
     const entryType = cardEntryType(card, metadataLine);
-    const title = selectorText(card, entryType === "post" ? ["#content-text", "#content #content-text"] : TITLE_SELECTORS, 500);
+    const heading = selectorElement(card, entryType === "post" ? ["#content-text", "#content #content-text"] : TITLE_SELECTORS);
+    const title = compactText(heading?.textContent, 500);
     if (!title) return null;
     const source = resolveCardSource(card);
     const postID = entryType === "post" ? findPostID(card) : null;
     const videoID = postID ? null : findVideoID(card);
     const entryID = videoID ? `youtube:video:${videoID}` : (postID ? `youtube:post:${postID}` : null);
+    if (videoID) {
+      // A recycled thumbnail can change before its title link or text. Keep
+      // the new pill provisional until the title belongs to this entry.
+      const titleHref = heading.getAttribute?.("href") || heading.closest?.("a[href]")?.getAttribute("href");
+      const linkedVideo = titleHref && C.youtubeVideoIDFromURL(titleHref, location.href);
+      if (linkedVideo && linkedVideo !== videoID) return null;
+      const prior = feedHeadings.get(heading);
+      // Conversely, new text on the same heading can precede the URL.
+      // Keep the existing verdict without resubmitting the ambiguous title.
+      if (prior?.entryID === entryID && prior.title !== title) return { pendingTitleFor: entryID };
+      if (prior && prior.entryID !== entryID && prior.title === title && prior.child === heading.firstChild) return null;
+      feedHeadings.set(heading, { entryID, title, child: heading.firstChild });
+    }
     const duration = selectorText(card, ["ytd-thumbnail-overlay-time-status-renderer span", ".ytd-thumbnail-overlay-time-status-renderer"], 64);
     const metadata = {
       sourceName: source.name || "",
@@ -612,6 +627,7 @@
     // and partial cards all use a per-video priorless identity until it exists).
     const source = resolveCardSource(card);
     const entry = feedEvidence(card);
+    if (entry?.pendingTitleFor) return TagUI?.forget?.(card, entry.pendingTitleFor);
     if (!entry) {
       // A card can expose its durable link before its title hydrates. Keep the
       // provisional pill attached, then re-observe when the title arrives.
@@ -621,7 +637,7 @@
       if (taggingEnabled) TagUI?.observe?.({
         platform: PLATFORM, entryID: `${PLATFORM}:${entryType === "post" ? "post" : "video"}:${id}`,
         creatorID: source.id || `${PLATFORM}:collab:${id}`, entryType,
-        title: selectorText(card, entryType === "post" ? ["#content-text"] : TITLE_SELECTORS, 500),
+        title: "",
         root: card, anchor: selectorElement(card, entryType === "post" ? ["#content-text"] : TITLE_SELECTORS) || source.link || null
       });
       return;

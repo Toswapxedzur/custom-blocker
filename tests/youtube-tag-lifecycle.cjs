@@ -21,7 +21,7 @@ const scripts = [
 ].join("\n");
 
 async function exercise(w, source) {
-  const doc = w.document, results = [], requests = [], listeners = [];
+  const doc = w.document, results = [], requests = [], history = [], listeners = [];
   const check = (name, ok) => results.push({name, ok: !!ok});
   const loc = new w.URL("https://www.youtube.com/");
   const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
@@ -49,7 +49,7 @@ async function exercise(w, source) {
     id:"fixture",onMessage:{addListener(fn){listeners.push(fn);}},
     sendMessage(msg, done) {
       if (msg.type === "vault-classifier-collection-info") return done({ok:!failed, enabled:!failed, tagging});
-      if (msg.type === "vault-classifier-collect") collections++;
+      if (msg.type === "vault-classifier-collect") { collections++; history.push(msg.entry); }
       if (msg.type === "vault-classifier-collect" && msg.entry.entryID === hold) {held = done; return;}
       if (msg.type === "vault-classifier-video-tags-batch") {
         requests.push(...msg.items);
@@ -101,9 +101,25 @@ async function exercise(w, source) {
   check("reinserted renderer regains pill without periodic rescan", chips(first)==="Games");
   const anchor = first.querySelector("#video-title");
   anchor.href="/watch?list=PLtest&v="+b;
+  await wait(310);
+  check("new URL waits for title before either history or tagging",!requests.some(r=>r.entryID===id(b))
+    && !history.some(r=>r.entryID===id(b)) && !w.vaultTagsSettledForCard(first) && hosts(first).length===1);
   anchor.firstChild.data="New game";
   await wait(300);
-  check("href and text-only recycle uses new ID even when v is not first",requests.some(r=>r.entryID===id(b) && r.title==="New game"));
+  check("href and text-only recycle uses new ID even when v is not first",requests.filter(r=>r.entryID===id(b)).length===1
+    && requests.some(r=>r.entryID===id(b) && r.title==="New game")
+    && history.some(r=>r.entryID===id(b) && r.evidence.title==="New game") && chips(first)==="Games");
+  offset += 16000;
+  const nextID = "EEE555fff66", beforeTitle = requests.length;
+  anchor.firstChild.data="Title first";
+  await wait(310);
+  check("new title waits for URL even after cache expiry", !history.some(r=>r.entryID===id(b) && r.evidence.title==="Title first")
+    && requests.length===beforeTitle && chips(first)==="Games");
+  anchor.href="/watch?v="+nextID;
+  await wait(310);
+  check("title-first recycle sends only the new pair", requests.filter(r=>r.entryID===id(nextID)).length===1
+    && requests.some(r=>r.entryID===id(nextID) && r.title==="Title first")
+    && history.some(r=>r.entryID===id(nextID) && r.evidence.title==="Title first") && chips(first)==="Games");
   first.setAttribute("is-ad",""); await wait(250);
   check("recycled ad loses old verdict", !hosts(first).length && !w.vaultTagsSettledForCard(first));
   const inner = second.firstElementChild;
