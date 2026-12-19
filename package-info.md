@@ -1,5 +1,7 @@
 # customBlocker — Vault extension (canonical web-extension source)
 
+- **4.0.3 candidate (2026-12-19)** keeps YouTube tags and blocks stable during page updates and connection failures. A late classification applies to the next viewing. See the group compatibility register for distribution status.
+
 - **4.0.2 candidate (2026-11-14):** A newly mounted video card sends `newAppearance` to the native Classifier, including when a prior failure is cached. Mini2 focused runners and an isolated Chromium service-worker startup pass; Store publication is pending.
 
 > 🤖 **AI protocol:** Read `../package-info.md` (group), the group `AGENTS.md`, and `../misc/project-memory/PROJECT-MEMORY.md` before working here. Update this file when the folder changes. Never delete without owner consent; keep secrets out of git.

@@ -1,8 +1,12 @@
 # Vault extension version history
 
-The owner approved this capability split on 2026-10-04. Existing tags and packaged downloads remain unchanged. All new records are **alpha, source-only**. A source record does not certify store submission, signing or native release acceptance.
+## 4.0.3 — 2026-12-19 — Chrome Web Store candidate
 
-Current private candidate: **4.0.1, Beta 1**. Chrome Web Store publication remains pending. See the group-level `CHANGELOG.md` for the cross-product chapter.
+YouTube tags stay visible when cards redraw or the desktop connection drops. A matching tag that arrives after playback starts applies to the next viewing. Known matches, timers and Cover until tagged still apply. The extension also recognizes more Bilibili creator details and preserves the selected folder status during language updates.
+
+## 4.0.2 — 2026-11-15 — first observed in the Chrome Web Store
+
+A new appearance of a video lets the desktop Classifier retry eligible failed requests.
 
 ## 4.0.1 — 2026-11-04 — Beta 1 candidate
 
