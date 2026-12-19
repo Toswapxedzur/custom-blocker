@@ -384,6 +384,13 @@ function assert(name, condition, detail) {
     && !directMessageCollection.waiting, { discordCollectionInfo, discordCollected, directMessageCollection });
 
   hubAvailable = false;
+  const offlineItem = { entryID: "youtube:video:offline0001", creatorID: "youtube:handle:@example", title: "Offline" };
+  const sentBeforeOutage = hubRequests.length;
+  const single = await dispatch({ type:"vault-classifier-video-tags", platform:"youtube", ...offlineItem }, trustedSender);
+  const batch = await dispatch({ type:"vault-classifier-video-tags-batch", platform:"youtube", items:[offlineItem] }, trustedSender);
+  assert("unavailable activation retains a failure status and dispatches no classification",
+    [single.value, batch.value?.items?.[0]].every(item => item?.failureCode === "connectionIssue" && !item.skipped)
+    && hubRequests.length === sentBeforeOutage, {single, batch});
   await dispatch({
     type: "vault-classifier-collect",
     entry: entry("offline00001", "Queued before platform disable")
@@ -408,7 +415,7 @@ function assert(name, condition, detail) {
   const pausedTags = await dispatch({ type: "vault-classifier-video-tags", platform: "youtube",
     entryID: "youtube:video:paused", creatorID: "youtube:channel:UC1234567890123456789012", title: "Paused" }, trustedSender);
   assert("native group pause leaves recording on but stops tagging", pausedInfo.value?.enabled === true
-    && pausedInfo.value?.tagging === false && pausedTags.value?.tags?.length === 0, { pausedInfo, pausedTags });
+    && pausedInfo.value?.tagging === false && pausedTags.value?.tags?.length === 0 && pausedTags.value.skipped === true, { pausedInfo, pausedTags });
 
   localStorage.vaultClassifierSettings = { collectionEnabled: false, taggingMode: "paused" };
   context.cbHasActiveTagFilter = async () => false;
