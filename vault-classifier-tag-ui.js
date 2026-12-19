@@ -26,6 +26,7 @@
   const pendingBatch = [];
   let drainScheduled = false;
   const sourceCache = new Map();
+  const unavailable = new Set();
   // Shown when a video resolves but carries no tags, so it reads as "seen,
   // nothing applies" rather than looking like the extension simply failed.
   const NONE_TAGS = Object.freeze([Object.freeze({
@@ -127,6 +128,31 @@
     } catch (_) {}
   }
 
+  // The YouTube collector explicitly releases this single binding on
+  // navigation. Replacing a heading subtree is not a reason to lift a cover.
+  function ownsWatchPage(state) {
+    return state.kind === "page" && state.entryID.startsWith("youtube:video:");
+  }
+
+  function rebindPage(oldRoot, root, anchor) {
+    const state = stateByRoot.get(oldRoot);
+    if (!state || !ownsWatchPage(state) || !root || !root.isConnected) return false;
+    if (oldRoot === root) return true;
+    closeTagPanel(state, false);
+    if (state.host) {
+      hostState.delete(state.host);
+      global.cbUnregisterPillHost?.(state.host);
+      state.host.remove();
+    }
+    stateByRoot.delete(oldRoot);
+    state.root = root;
+    state.anchor = anchor;
+    stateByRoot.set(root, state);
+    render(state, state.currentTags, state.currentPredicted);
+    notifyTagsChanged(state, { provisional: !shownTags(state) });
+    return true;
+  }
+
   // The host page re-templates and recycles rows as it lazily renders, detaching
   // our injected pill. Rather than wait for the next scan, watch for our own host
   // being removed and re-mount it immediately from the cached tags.
@@ -137,6 +163,7 @@
     reattachObserver = new global.MutationObserver((records) => {
       if (!records.some(record => record.removedNodes?.length)) return;
       for (const state of [...mountedStates]) {
+        if (state.root?.isConnected === false && ownsWatchPage(state)) continue;
         if (state.root?.isConnected === false || state.epoch !== (platformEpochs.get(state.platform) || 0)) {
           removeState(state);
           state.host = null; state.rail = null; state.panel = null;
@@ -147,9 +174,9 @@
           closeTagPanel(state, false);
           try { global.cbUnregisterPillHost?.(state.host); } catch (_) {}
           hostState.delete(state.host);
-          const cached = sourceCache.get(state.key);
+          // Redraw from the mounted decision even after request-cache eviction.
           state.host = null; state.rail = null; state.panel = null;
-          if (cached?.tags?.length) render(state, cached.tags, cached.predicted === true);
+          if (state.currentTags?.length) render(state, state.currentTags, state.currentPredicted);
         } else if (state.panelHost && !state.panelHost.isConnected) {
           closeTagPanel(state, false);
         }
@@ -183,6 +210,8 @@
     if (state.host) hostState.delete(state.host);
     try { state.host?.remove?.(); } catch (_) {}
     mountedStates.delete(state);
+    // The weak entry also feeds blocking and asynchronous reply guards.
+    if (stateByRoot.get(state.root) === state) stateByRoot.delete(state.root);
   }
 
   // Content-block POLICY lives in content.js (the extension's own tag filters);
@@ -199,7 +228,12 @@
       if (typeof evaluate !== "function") return;
       const settled = Boolean(result) && !result.provisional && !result.failed && !result.skipped;
       let action = "allow";
-      try { action = evaluate(state.root, { entryID: state.entryID, platform: state.platform, settled }); } catch (_) {}
+      try {
+        action = evaluate(state.root, {
+          entryID: state.entryID, platform: state.platform, settled,
+          lookup: result?.lookup === true, correction: state.correctionPending === true
+        });
+      } catch (_) {}
       devLog("page-verdict", { entry: state.entryID, action });
       return;
     }
@@ -242,11 +276,12 @@
   // cache expires after CACHE_TTL_MS (it only saves re-asking), the pill's
   // answer holds while the pill does — otherwise a tag-blocked card came back
   // 15 s after it was tagged.
-  function shownTags(state) {
-    const tags = state && Array.isArray(state.currentTags) ? state.currentTags : null;
-    if (!tags || tags.some((t) => t && (t.id === "vault:tagging" || String(t.id).startsWith("vault:failure:")))) return null;
+  function decidedTags(tags) {
+    if (!tags?.length || tags.some((t) => t && (t.id === "vault:tagging" || String(t.id).startsWith("vault:failure:")))) return null;
     return tags;
   }
+
+  function shownTags(state) { return decidedTags(state?.currentTags); }
 
   function tagsForCard(root) {
     const tags = shownTags(stateForCard(root));
@@ -268,10 +303,13 @@
 
   function prune() {
     for (const state of [...mountedStates]) {
-      if (!state.root?.isConnected) removeState(state);
+      if (!state.root?.isConnected && !ownsWatchPage(state)) removeState(state);
     }
     const now = Date.now();
     for (const [key, cached] of sourceCache) {
+      // Keep only bounded, settled YouTube projections for immediate remount.
+      // Their expiry still forces validation on the next appearance.
+      if (key.startsWith("youtube") && decidedTags(cached.tags)) continue;
       if (!cached.pending && cached.expiresAt <= now) sourceCache.delete(key);
     }
     while (sourceCache.size > MAX_SOURCES) {
@@ -290,7 +328,7 @@
     if (cached?.pending) return cached.pending;
     if (cached && cached.expiresAt > Date.now() && !(newAppearance && cached.failed)) {
       return Promise.resolve({ tags: cached.tags, predicted: cached.predicted === true,
-        provisional: cached.provisional === true, failed: cached.failed === true, skipped: cached.skipped === true });
+        provisional: cached.provisional === true, failed: cached.failed === true, connectionIssue: cached.connectionIssue, skipped: cached.skipped === true });
     }
 
     const epoch = platformEpochs.get(platform) || 0;
@@ -305,22 +343,25 @@
       const latest = sourceCache.get(key);
       if (latest && latest !== record) return latest.pending || {
         tags: latest.tags, predicted: latest.predicted === true,
-        provisional: latest.provisional === true, failed: latest.failed === true, skipped: latest.skipped === true
+        provisional: latest.provisional === true, failed: latest.failed === true, connectionIssue: latest.connectionIssue, skipped: latest.skipped === true
       };
-      // The app is still classifying this video: show the "Tagging" placeholder
-      // and re-check soon so the real tags replace it quickly. Never dim/hide
-      // while provisional — a card is only ever acted on by a resolved verdict.
-      if (result && result.pending) {
-        sourceCache.set(key, { tags: TAGGING_TAGS, predicted: false, provisional: true, expiresAt: Date.now() + PENDING_TTL_MS, pending: null });
-        prune();
-        return { tags: TAGGING_TAGS, predicted: false, provisional: true };
-      }
       if (result?.skipped) {
         sourceCache.set(key, { tags: [], skipped: true, expiresAt: Date.now() + CACHE_TTL_MS, pending: null });
         return { tags: [], skipped: true };
       }
-      const failed = !result || Boolean(result.failureCode);
-      const display = failed ? failureTags(result?.failureCode || "connectionIssue") : displayTags(result.tags);
+      if (result?.pending || !result || result.failureCode === "connectionIssue") {
+        // Keep the last decision in the cache as well as on the live element.
+        // A replacement renderer must inherit both the verdict and its retry.
+        const retained = decidedTags(record.tags);
+        const retry = retained ? { tags: retained, predicted: record.predicted, provisional: true }
+          : result?.pending ? { tags: TAGGING_TAGS, provisional: true }
+          : { tags: failureTags("connectionIssue"), failed: true, connectionIssue: true };
+        sourceCache.set(key, { ...retry, expiresAt: Date.now() + PENDING_TTL_MS, pending: null });
+        prune();
+        return retry;
+      }
+      const failed = Boolean(result.failureCode);
+      const display = failed ? failureTags(result.failureCode) : displayTags(result.tags);
       const predicted = Boolean(result && result.predicted);
       sourceCache.set(key, { tags: display, predicted, provisional: false, failed,
         expiresAt: Date.now() + CACHE_TTL_MS, pending: null });
@@ -894,9 +935,9 @@
       hostState.set(state.host, state);
       mountedStates.add(state);
     }
-    const signature = (predicted ? "P" : "C") + tags.map((tag) => (
-      `${tag.id}${tag.name}${tag.lightColorHex}${tag.darkColorHex}`
-    )).join("");
+    // Confidence is part of the verdict even when the visible label is unchanged.
+    const signature = JSON.stringify([predicted, tags.map(tag =>
+      [tag.id, tag.name, tag.lightColorHex, tag.darkColorHex, tag.confidence])]);
     if (state.signature === signature) return;
     state.signature = signature;
     const focusedTag = state.rail.getRootNode?.().activeElement?.closest?.(".chip-wrap")?.querySelector(".chip-del")?.dataset.tagId;
@@ -956,24 +997,25 @@
   function settleState(state, result) {
     if (stateByRoot.get(state.root) !== state || state.root.isConnected === false
       || state.epoch !== (platformEpochs.get(state.platform) || 0)) return;
-    if (!result?.provisional && state.recheckTimer) {
+    if (!result?.provisional && !result?.connectionIssue && state.recheckTimer) {
       clearTimeout(state.recheckTimer);
       state.recheckTimer = null;
     }
     // Rechecks can return pending after a known answer. Hold the answer until
     // another settled answer exists; Reddit hydration must not flash Tagging.
-    const holding = shownTags(state) && result?.provisional;
+    const holding = shownTags(state) && (result?.provisional || result?.connectionIssue || !result);
     if (result?.skipped) {
-      state.currentTags = null;
-      render(state, []);
+      forget(state.root);
+      return;
     } else if (!holding) {
       render(state, result?.tags || failureTags("connectionIssue"), Boolean(result?.predicted));
     }
     notifyTagsChanged(state, holding ? { provisional: false } : result || { failed: true });
-    if (result?.provisional) scheduleProvisionalRecheck(state);
+    if (result?.provisional || result?.connectionIssue) scheduleProvisionalRecheck(state);
+    else state.recheckAttempts = 0;
   }
   function scheduleProvisionalRecheck(state) {
-    if (state.recheckTimer) return;
+    if (state.recheckTimer || unavailable.has(state.platform)) return;
     if (state.recheckAttempts >= MAX_PENDING_RECHECKS) {
       if (!shownTags(state)) {
         const tags = failureTags("connectionIssue");
@@ -999,14 +1041,14 @@
     const key = boundedIdentity(platform, entryID);
     if (!key || !root || root.isConnected === false) return;
     if (sourceCache.get(key)?.skipped && sourceCache.get(key).expiresAt > Date.now()) {
-      const old = stateByRoot.get(root);
-      if (old) { removeState(old); stateByRoot.delete(root); }
+      forget(root);
       return;
     }
     creatorID = boundedIdentity(platform, creatorID) ? creatorID : `${platform}:collab:${entryID.slice(platform.length + 1)}`;
     title = typeof title === "string" ? title.trim() : "";
     startReattachObserver();
     let state = stateByRoot.get(root);
+    const unchanged = state?.key === key && state.title === title && state.entryType === entryType;
     if (!state || state.key !== key) {
       removeState(state);
       state = {
@@ -1039,15 +1081,18 @@
     state.epoch = platformEpochs.get(platform) || 0;
     devLog("observe", { platform, entry: entryID, creator: creatorID });
     const cached = sourceCache.get(key);
-    if (cached?.skipped && cached.expiresAt > Date.now()) {
-      state.currentTags = null;
-      render(state, []);
-      notifyTagsChanged(state, { skipped: true });
+    // Repainting an existing YouTube item is not a new appearance. Corrections
+    // and activation changes arrive via push. Keep pending and failed retries.
+    if (platform === "youtube" && unchanged && shownTags(state) && !state.needsRefresh) {
+      render(state, state.currentTags, state.currentPredicted);
+      if (state.kind === "page") notifyTagsChanged(state, { provisional: false });
       return;
     }
-    render(state, state.currentTags || (cached?.tags?.length ? cached.tags : TAGGING_TAGS), cached?.predicted === true);
-    notifyTagsChanged(state, { provisional: !shownTags(state) });
+    render(state, state.currentTags || (cached?.tags?.length ? cached.tags : TAGGING_TAGS),
+      state.currentTags ? state.currentPredicted : cached?.predicted === true);
+    notifyTagsChanged(state, { provisional: !shownTags(state), lookup: true });
     if (!state.title) return scheduleProvisionalRecheck(state);
+    state.needsRefresh = false;
     const newAppearance = state.newAppearancePending === true;
     state.newAppearancePending = false;
     request(platform, entryID, state.creatorID, state.title, state.entryType, newAppearance).then((result) => {
@@ -1071,6 +1116,16 @@
       const display = item.skipped ? [] : item.pending ? TAGGING_TAGS
         : failed ? failureTags(item.failureCode) : displayTags(item.tags);
       if (!key || !display) continue;
+      // Match the request path: a retry in another tab cannot retract a
+      // decision. A failure pill, by contrast, can return to Tagging.
+      const prior = sourceCache.get(key);
+      if ((item.pending || item.failureCode === "connectionIssue") && decidedTags(prior?.tags)) {
+        prior.expiresAt = 0;
+        for (const state of mountedStates) {
+          if (state.key === key) scheduleProvisionalRecheck(state);
+        }
+        continue;
+      }
       const predicted = item.predicted === true;
       sourceCache.set(key, { tags: display, predicted, provisional: item.pending === true, failed,
         skipped: item.skipped === true,
@@ -1078,8 +1133,8 @@
       for (const state of [...mountedStates]) {
         if (state.key === key) {
           if (state.recheckTimer) { clearTimeout(state.recheckTimer); state.recheckTimer = null; }
-          if (item.pending) state.recheckAttempts = 0;
-          if (item.skipped) state.currentTags = null;
+          state.recheckAttempts = 0;
+          if (item.skipped) { forget(state.root); continue; }
           render(state, display, predicted);
           notifyTagsChanged(state, { provisional: item.pending === true, failed, skipped: item.skipped === true });
           if (item.pending) scheduleProvisionalRecheck(state);
@@ -1112,13 +1167,16 @@
 
   function clearPlatform(platform) {
     platformEpochs.set(platform, (platformEpochs.get(platform) || 0) + 1);
+    let removed = false;
     for (const state of [...mountedStates]) {
       if (state.platform === platform) {
+        removed = true;
         removeState(state);
         state.host = null;
         state.rail = null;
       }
     }
+    if (removed) global.cbReapplyTagFilters?.();
     const prefix = `${platform}`;
     for (const key of sourceCache.keys()) {
       if (key.startsWith(prefix)) sourceCache.delete(key);
@@ -1152,5 +1210,27 @@
     }
   });
 
-  global.VaultClassifierTagUI = Object.freeze({ observe, clearPlatform });
+  function setAvailable(platform, available) {
+    if (available) {
+      unavailable.delete(platform);
+      return;
+    }
+    unavailable.add(platform);
+    for (const state of mountedStates) {
+      if (state.platform !== platform) continue;
+      if (state.recheckTimer) clearTimeout(state.recheckTimer);
+      state.recheckTimer = null;
+      state.needsRefresh = true;
+      const cached = sourceCache.get(state.key);
+      if (cached) cached.expiresAt = 0;
+    }
+  }
+
+  function forget(root, keepEntryID = null) {
+    const state = stateByRoot.get(root);
+    if (!state || state.entryID === keepEntryID) return;
+    removeState(state);
+    if (state.kind !== "page") global.cbReapplyTagFilters?.(root);
+  }
+  global.VaultClassifierTagUI = Object.freeze({ observe, clearPlatform, forget, setAvailable, rebindPage });
 })(typeof globalThis !== "undefined" ? globalThis : this);

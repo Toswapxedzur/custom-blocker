@@ -77,11 +77,6 @@
   }
 
   // Activation belongs to the native Classifier, including new group defaults.
-  async function taggingAllowed(platform) {
-    const info = await collectionInfo(platform);
-    return info.ok === true && info.tagging === true;
-  }
-
   function hubRequest(operation, body) {
     const hub = self.CBClassifierHub;
     if (!hub || typeof hub.request !== "function") {
@@ -450,8 +445,10 @@
       return { ok: false, tags: [], pending: false };
     }
     try {
-      if (!(await taggingAllowed(platform))) {
-        return { ok: true, platformID: platform, entryID, tags: [], pending: false, skipped: true };
+      const info = await collectionInfo(platform);
+      if (!info.tagging) {
+        return { ok: true, platformID: platform, entryID, tags: [], pending: false,
+          ...(info.ok ? { skipped: true } : { failureCode: "connectionIssue" }) };
       }
       const body = await hubRequest("video-tags", {
         platformID: platform, entryID, creatorID, title,
@@ -499,7 +496,13 @@
     }
     if (!items.length) return { ok: true, platformID: platform, items: [] };
     try {
-      if (!(await taggingAllowed(platform))) return { ok: true, platformID: platform, items: items.map(({ entryID }) => ({ entryID, tags: [], skipped: true })) };
+      const info = await collectionInfo(platform);
+      if (!info.tagging) {
+        // An unavailable activation check authorizes no inference, but is
+        // distinct from a confirmed pause, which intentionally removes pills.
+        const status = info.ok ? { skipped: true } : { failureCode: "connectionIssue" };
+        return { ok: true, platformID: platform, items: items.map(({ entryID }) => ({ entryID, tags: [], ...status })) };
+      }
       const body = await hubRequest("video-tags-batch", { platformID: platform, items });
       const expected = new Set(items.map((item) => item.entryID));
       const results = C.normalizeVideoTagsBatchResponse?.(body, platform, expected);

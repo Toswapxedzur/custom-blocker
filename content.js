@@ -912,11 +912,70 @@ function cbApplyTagPagePolicy(root, pageAction, meta) {
 // without waiting for another tag event.
 let cbTagPageContext = null;
 
-function cbTagPageVerdict(tags) {
+// A late YouTube answer updates the pill and feed immediately. Only the
+// current playback may finish under the exact rules that allowed it to start.
+// Keep this independent of the title root: YouTube can replace it mid-view.
+let cbYoutubeViewing = null;
+function cbYoutubeVideo(root) {
+  for (const player of cbFindPagePlayers(root)) {
+    if (player.closest?.("[hidden], [aria-hidden=true], ytd-reel-video-renderer:not([is-active])")) continue;
+    if (player.matches?.(".ad-showing") || player.querySelector?.(".ad-showing")) continue;
+    const video = player.querySelector?.("video.html5-main-video, video");
+    if (video) return video;
+  }
+  return null;
+}
+
+function cbYoutubeLateFilters(root, meta) {
+  if (meta.platform !== "youtube" || !meta.entryID?.startsWith("youtube:video:")
+      || typeof document === "undefined" || !cbTagPageEntryMatchesLocation(meta.entryID, location)) return null;
+  const active = new Set(latestFeedFilters.filter(f => f?.tagFilter && f.pageEffect === "block"
+    && f.enforce !== false && !f.tagCoverUntilTagged && (!f.site || f.site === "youtube")).map(f => JSON.stringify(f)));
+  let view = cbYoutubeViewing;
+  if (view?.entryID !== meta.entryID) {
+    view = cbYoutubeViewing = { entryID: meta.entryID, decided: false, pending: false, eligible: active, started: false };
+  }
+  // A timer expiring or a different rule becoming active is a new decision.
+  for (const key of view.eligible) if (!active.has(key)) view.eligible.delete(key);
+  if (meta.correction) view.eligible.clear();
+  // The first paint is a local cache lookup, even for previously blocked
+  // videos. Only an actually outstanding classification grants a late result.
+  if (!view.decided && !meta.lookup && !meta.settled) view.pending = true;
+  if (view.pending) {
+    const video = cbYoutubeVideo(root);
+    if (video && !video.paused && !video.ended && video.readyState >= 2) view.started = true;
+  }
+  if (meta.settled) { view.pending = false; view.decided = true; }
+  return view.started ? view.eligible : null;
+}
+
+function cbYoutubePlayback(event) {
+  const view = cbYoutubeViewing;
+  if (!view || !event.isTrusted || !cbTagPageEntryMatchesLocation(view.entryID, location)
+      || event.target !== cbYoutubeVideo(cbTagPageContext?.root)) return;
+  if (event.type === "playing") {
+    if (view.pending) view.started = true;
+    return;
+  }
+  view.eligible.clear();
+  if (cbTagPageContext?.entryID === view.entryID) cbEvaluateTagPage(cbTagPageContext.root, cbTagPageContext);
+}
+
+if (typeof document !== "undefined" && typeof location !== "undefined"
+    && /(^|\.)youtube\.com$/i.test(location.hostname)) {
+  document.addEventListener("playing", cbYoutubePlayback, true);
+  document.addEventListener("ended", cbYoutubePlayback, true);
+  window.addEventListener("pagehide", () => { cbYoutubeViewing = null; });
+  window.addEventListener("yt-navigate-finish", () => {
+    if (cbYoutubeViewing && !cbTagPageEntryMatchesLocation(cbYoutubeViewing.entryID, location)) cbYoutubeViewing = null;
+  });
+}
+
+function cbTagPageVerdict(tags, deferred) {
   for (const filter of latestFeedFilters) {
     if (!filter || !filter.tagFilter || filter.pageEffect !== "block") continue;
     if (filter.enforce === false) continue; // count-down group still within its allowance
-    if (matchesFeedFilter({ tags }, filter)) return "block";
+    if (!deferred?.has(JSON.stringify(filter)) && matchesFeedFilter({ tags }, filter)) return "block";
   }
   return "allow";
 }
@@ -933,11 +992,12 @@ function cbEvaluateTagPage(root, meta) {
     }
     return "allow";
   }
-  cbTagPageContext = { root, entryID: meta.entryID, platform: meta.platform, settled: meta.settled !== false };
+  cbTagPageContext = { root, entryID: meta.entryID, platform: meta.platform, settled: meta.settled !== false, lookup: meta.lookup === true };
   // While still "Tagging…", cover the page only when the user opted in
   // (cover-until-tagged); otherwise let it play until the tags arrive.
   const pending = cbPageCoversUntilTagged(meta.platform) ? "block" : "allow";
-  const action = cbTagPageContext.settled ? cbTagPageVerdict(getFeedCardTags(root)) : pending;
+  const deferred = cbYoutubeLateFilters(root, meta);
+  const action = cbTagPageContext.settled ? cbTagPageVerdict(getFeedCardTags(root), deferred) : pending;
   cbApplyTagPagePolicy(root, action, cbTagPageContext);
   return action;
 }
@@ -1925,6 +1985,10 @@ function scheduleSessionResolveRetries() {
 function cbOnNavigated() {
   if (exitAttempted || extensionContextInvalid) return;
   lastKnownUrl = location.href;
+  if (cbYoutubeViewing && !cbTagPageEntryMatchesLocation(cbYoutubeViewing.entryID, location)) cbYoutubeViewing = null;
+  if (cbTagPageContext?.platform === "youtube" && !cbTagPageEntryMatchesLocation(cbTagPageContext.entryID, location)) {
+    cbEvaluateTagPage(cbTagPageContext.root, null);
+  }
   cbContentPage?.clear();cbRuleSent=new WeakMap();cbRulePageSent="";
   cbSessionFilterKey = "";
   // A rule's cover belonged to the old address; the page item is new.

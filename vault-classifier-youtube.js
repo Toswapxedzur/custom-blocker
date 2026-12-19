@@ -40,6 +40,8 @@
   // cards are still collected for History but never sent for tags.
   let taggingEnabled = false;
   let pageTimer = null;
+  let activePage = null;
+  const watchHeadings = new WeakMap();
   let collectionEpoch = 0;
   let lastWatchEvidenceFailure = "missing-watch-root";
   let sourceIconDebugEnabled = false;
@@ -141,6 +143,8 @@
     let links = root.querySelectorAll('a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"], a[href*="/live/"]');
     // Some embedded renderers still expose only the earlier selector set.
     if (!links.length) links = root.querySelectorAll('a#thumbnail[href], a#video-title-link[href], a[href*="watch?v="], a[href*="/shorts/"]');
+    // A playlist or tracking parameter can precede v on modern lockups.
+    if (!links.length) links = root.querySelectorAll('a[href*="/watch?"]');
     for (const link of links) {
       const id = C.youtubeVideoIDFromURL(link.getAttribute("href") || "", location.href);
       if (id) return id;
@@ -458,16 +462,24 @@
       lastWatchEvidenceFailure = "missing-watch-root";
       return null;
     }
-    const title = selectorText(watchRoot, ["h1.ytd-watch-metadata", "h1", "h2", ".title"], 500);
+    const heading = selectorElement(watchRoot, ["h1.ytd-watch-metadata", "h1", "h2", ".title"]);
+    const title = compactText(heading?.textContent, 500);
     if (!title) {
       lastWatchEvidenceFailure = "missing-title";
       return null;
     }
     const source = findSource(watchRoot);
-    if (!source.id) {
-      lastWatchEvidenceFailure = "missing-creator";
+    // A verified title and video ID suffice for tagging, just as on a
+    // collaboration card. collectEntry still requires an actual creator.
+    const renderedID = watchRoot.closest?.("ytd-watch-flexy[video-id], ytd-reel-video-renderer[video-id]")?.getAttribute("video-id");
+    const prior = watchHeadings.get(heading);
+    // SPA navigation can update the URL well before the old heading changes.
+    if ((renderedID && renderedID !== videoID)
+        || (prior && prior.videoID !== videoID && prior.title === title && prior.child === heading.firstChild)) {
+      lastWatchEvidenceFailure = "missing-title";
       return null;
     }
+    watchHeadings.set(heading, { videoID, title, child: heading.firstChild });
     const descriptionRoot = selectorElement(watchRoot, ["#description", "#description-inline-expander", "ytd-text-inline-expander#description"]);
     const description = compactText(descriptionRoot && descriptionRoot.textContent, 16000);
     // Hashtags from comments/related videos are not evidence for this video.
@@ -579,11 +591,22 @@
   }
 
   function collectCard(card) {
-    if (!collectionEnabled || isAdvertisement(card)) return;
+    if (!collectionEnabled) {
+      // During a status outage only invalidate obsolete bindings. Do not
+      // collect a new title, creator or any other evidence.
+      if (taggingEnabled && registeredCards.has(card)) {
+        const video = findVideoID(card);
+        const post = video ? null : findPostID(card);
+        const current = video ? `youtube:video:${video}` : post ? `youtube:post:${post}` : null;
+        TagUI?.forget?.(card, isAdvertisement(card) ? null : current);
+      }
+      return;
+    }
+    if (isAdvertisement(card)) return TagUI?.forget?.(card);
     // Only the outermost card renders a pill. A stale timer (or a nested inner
     // renderer that slipped through) must never draw a second pill next to the
     // one the outer card already owns.
-    if (!isOutermostCard(card)) return;
+    if (!isOutermostCard(card)) return TagUI?.forget?.(card);
     // Recognition owns the placeholder; title hydration owns classification.
     // A verified video never waits for an author link (collaborations, Shorts,
     // and partial cards all use a per-video priorless identity until it exists).
@@ -594,7 +617,8 @@
       // provisional pill attached, then re-observe when the title arrives.
       const entryType = cardEntryType(card, []);
       const id = entryType === "post" ? findPostID(card) : findVideoID(card);
-      if (id && taggingEnabled) TagUI?.observe?.({
+      if (!id) return TagUI?.forget?.(card);
+      if (taggingEnabled) TagUI?.observe?.({
         platform: PLATFORM, entryID: `${PLATFORM}:${entryType === "post" ? "post" : "video"}:${id}`,
         creatorID: source.id || `${PLATFORM}:collab:${id}`, entryType,
         title: selectorText(card, entryType === "post" ? ["#content-text"] : TITLE_SELECTORS, 500),
@@ -602,7 +626,8 @@
       });
       return;
     }
-    if (entry.entryID && taggingEnabled) TagUI?.observe?.({
+    if (!entry.entryID) return TagUI?.forget?.(card);
+    if (taggingEnabled) TagUI?.observe?.({
       platform: PLATFORM, entryID: entry.entryID,
       creatorID: entry.sourceID || `${PLATFORM}:collab:${entry.entryID.slice(entry.entryID.lastIndexOf(":") + 1)}`,
       title: entry.evidence.title, entryType: entry.evidence.metadata.entryType,
@@ -612,7 +637,28 @@
     void collectEntry(entry);
   }
 
-  async function collectPage() {
+  function reconcilePageRoot() {
+    if (!activePage) return;
+    const videoID = C.youtubeVideoIDFromURL(location.href, location.href);
+    const current = videoID ? `youtube:video:${videoID}`
+      : `youtube:post:${location.pathname.match(/^\/post\/([^/]+)/)?.[1] || ""}`;
+    if (current === activePage.entryID) {
+      const root = pageVideoRoot();
+      if (!root || root === activePage.root) return;
+      const heading = selectorElement(root, ["h1.ytd-watch-metadata", "h1", "h2", ".title"]);
+      if (videoID && TagUI?.rebindPage?.(activePage.root, root, heading)) {
+        // Preserve identity during an outage without reading new title text.
+        if (heading) watchHeadings.set(heading, { videoID, title: activePage.title, child: heading.firstChild });
+        activePage.root = root;
+        return;
+      }
+    }
+    TagUI?.forget?.(activePage.root);
+    activePage = null;
+  }
+
+  function collectPage() {
+    reconcilePageRoot();
     if (!collectionEnabled) return;
     const entry = watchEvidence();
     if (!entry) {
@@ -623,13 +669,12 @@
     const watchRoot = pageVideoRoot();
     const source = watchRoot ? findSource(watchRoot) : null;
     const titleElement = watchRoot ? selectorElement(watchRoot, ["h1.ytd-watch-metadata", "h1", "h2", ".title", "#content-text"]) : null;
-    // A watch page's primary source ID is often the channel/UC form, while the
-    // creator was classified from a feed under its @handle. Collect first so the
-    // handle<->channel alias is stored, then request tags — so the pill resolves
-    // on the very first visit rather than only after a later collection.
-    await collectEntry(entry);
+    // Enqueue real creator aliases first. Its asynchronous acknowledgement
+    // must neither delay enforcement nor rebind a reused root after navigation.
+    void collectEntry(entry);
     const watchTitle = (entry.evidence && entry.evidence.title) || compactText(titleElement && titleElement.textContent, 500);
-    if (entry.entryID && entry.sourceID && watchTitle && taggingEnabled) {
+    if (entry.entryID && watchTitle && taggingEnabled) {
+      activePage = { root: watchRoot, entryID: entry.entryID, title: watchTitle };
       // kind "page": this is the page's OWN entry, so the tag filter's page
       // effect applies — the player is blacked out in place (content.js
       // cbEvaluateTagPage) instead of blacking a thumbnail.
@@ -719,15 +764,17 @@
       .map((card) => ({ card, top: cardTop(card) }))
       .sort((lhs, rhs) => lhs.top - rhs.top);
     for (const { card } of ranked) {
-      if (collectionEnabled && card.isConnected !== false) collectCard(card);
+      if (card.isConnected !== false) collectCard(card);
     }
   }
 
-  // Register a card once and attempt to process it now. If its author is not yet
-  // known the attempt is a no-op for the pill, but the card stays registered so
-  // the mutation observer re-processes it as soon as the creator hydrates.
+  // A previously registered card can return after virtual scrolling detached it.
   function registerCard(card) {
-    if (!card || !isOutermostCard(card) || registeredCards.has(card)) return;
+    if (!card) return;
+    if (!isOutermostCard(card)) {
+      if (registeredCards.has(card)) TagUI?.forget?.(card);
+      return;
+    }
     registeredCards.add(card);
     scheduleCardProcess(card);
   }
@@ -760,15 +807,22 @@
     reportDiagnostic("collection-info-requested");
     requestCollectionInfo().then((nextEnabled) => {
       if (epoch !== collectionEpoch) return;
+      if (nextEnabled.failed) {
+        // A failed status read conveys no change in activation. Suspend
+        // new evidence collection until confirmed, retain existing decisions.
+        collectionEnabled = false;
+        TagUI?.setAvailable?.(PLATFORM, false);
+        reportDiagnostic("collection-info-failed", "runtime-last-error");
+        return;
+      }
       collectionEnabled = nextEnabled.enabled;
+      TagUI?.setAvailable?.(PLATFORM, true);
       const taggingWas = taggingEnabled;
       taggingEnabled = nextEnabled.tagging;
       // A schedule window closing takes the pills down; one opening just needs
       // the sweep below (every card is re-observed there).
-      if (taggingWas && !taggingEnabled) TagUI?.clearPlatform?.(PLATFORM);
-      if (nextEnabled.failed) {
-        reportDiagnostic("collection-info-failed", "runtime-last-error");
-      } else if (collectionEnabled) {
+      if (collectionEnabled && taggingWas && !taggingEnabled) TagUI?.clearPlatform?.(PLATFORM);
+      if (collectionEnabled) {
         reportDiagnostic("collection-info-enabled");
       } else {
         TagUI?.clearPlatform?.(PLATFORM);
@@ -798,6 +852,7 @@
     return false;
   });
   window.addEventListener("yt-navigate-finish", () => {
+    reconcilePageRoot();
     collectedEntryIDs.clear();
     reportedDiagnostics.clear();
     reportedSourceIconDebugStages.clear();
@@ -805,9 +860,15 @@
     schedulePageCheck();
   });
   const observer = new MutationObserver((mutations) => {
-    if (!collectionEnabled) return;
+    if (!collectionEnabled && !taggingEnabled) return;
+    if (activePage?.root?.isConnected === false) reconcilePageRoot();
     for (const mutation of mutations) {
       if (!mutation) continue;
+      if (mutation.type === "characterData") {
+        const card = outermostCardOf(mutation.target.parentElement);
+        if (card) scheduleCardProcess(card);
+        continue;
+      }
       if (mutation.type === "attributes") {
         // A lazy-image source is an explicit signal that the author avatar is now
         // usable. Re-collect just that card without the normal debounce, so the
@@ -843,7 +904,8 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: SOURCE_ICON_ATTRIBUTES
+    characterData: true,
+    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "href", "is-ad", "is-promoted", "video-id", "is-active"]
   });
   if (document.documentElement) observeRenderedEvidence(document.documentElement);
   else document.addEventListener("DOMContentLoaded", () => observeRenderedEvidence(document.documentElement), { once: true });

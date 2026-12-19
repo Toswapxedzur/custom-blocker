@@ -125,3 +125,8 @@ acceptance remain separate and pending. No second driver or runtime is required.
 - `runner-vault-classifier-youtube-surfaces.mjs` checks rendered YouTube videos,
   Shorts, Live entries and posts in feeds, search, recommendations, creator
   pages and the current page with an isolated Mini2 Playwright fixture.
+- `youtube-tag-lifecycle.cjs` exercises YouTube card reuse, missed pushes,
+  connection loss and playback using the production collector, tag display and
+  page filter with a simulated desktop bridge. Run `node tests/youtube-tag-lifecycle.cjs`
+  with jsdom 26.1.0 on NODE_PATH. Its exported exercise also checks native
+  playback in an existing Chromium browser using a local fixture.

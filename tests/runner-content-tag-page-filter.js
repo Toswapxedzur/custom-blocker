@@ -39,7 +39,7 @@ context.window = context;
 vm.runInContext([
   "let latestFeedFilters = []; let latestSurfaceHides = []; let cbSessionFilterKey = \"\";", "let cbTagPageContext = null;",
   extractFunction("getFeedCardTags"), extractFunction("matchesTagFilter"), extractFunction("matchesFeedFilter"),
-  extractFunction("cbTagPageVerdict"), extractFunction("cbPageCoversUntilTagged"), extractFunction("cbEvaluateTagPage"),
+  extractFunction("cbYoutubeLateFilters"), extractFunction("cbTagPageVerdict"), extractFunction("cbPageCoversUntilTagged"), extractFunction("cbEvaluateTagPage"),
   extractFunction("cbReapplyTagFilters"), extractFunction("applySessionFilters")
 ].join("\n"), context);
 
