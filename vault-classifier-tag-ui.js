@@ -12,6 +12,25 @@
 
   const C = global.VaultClassifierExtensionContract;
   const ui = (key, fallback, values) => global.VaultContentI18n?.t(key, fallback, values) ?? fallback;
+  // The native title and evidence limits are different. Keep a complete
+  // excerpt in the evidence field even when its display title is shorter.
+  let wordSegmenter;
+  function postExcerpt(raw, limit = 100) {
+    const value = typeof raw === "string" ? raw.replace(/\s+/gu, " ").trim()
+      .slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "").trimEnd() : "";
+    if (!value) return "";
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) limit = 100;
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      wordSegmenter ||= new Intl.Segmenter(undefined, {granularity: "word"});
+      let count = 0;
+      for (const segment of wordSegmenter.segment(value)) {
+        if (segment.isWordLike && ++count > limit) return value.slice(0, segment.index).trimEnd();
+      }
+      return value;
+    }
+    return value.split(" ", limit).join(" ");
+  }
+
   const CACHE_TTL_MS = 15_000;
   // Provisional ("Tagging") results re-check soon so the pill upgrades quickly
   // once background classification finishes, rather than waiting a full TTL.
@@ -337,23 +356,30 @@
   }
 
   // Resolves one video's tags by entryID, carrying its title as evidence.
-  function request(platform, entryID, creatorID, title, entryType, newAppearance = false) {
+  function moreEvidence(cached, evidence) {
+    return (evidence.imageURLs?.length || 0) > (cached?.imageCount || 0)
+      || (cached?.imageOnly && !evidence.imageOnly);
+  }
+
+  function request(platform, entryID, creatorID, title, entryType, newAppearance = false, evidence = {}) {
     const key = boundedIdentity(platform, entryID);
     if (!key || !C?.normalizeVideoTagsResponse || !global.chrome?.runtime?.sendMessage) {
       return Promise.resolve(null);
     }
     prune();
     const cached = sourceCache.get(key);
-    if (cached?.pending) return cached.pending;
-    if (cached && cached.expiresAt > Date.now() && !(newAppearance && cached.failed)) {
+    const richer = moreEvidence(cached, evidence);
+    if (cached?.pending && !richer) return cached.pending;
+    if (cached && !richer && cached.expiresAt > Date.now() && !(newAppearance && cached.failed)) {
       return Promise.resolve({ tags: cached.tags, predicted: cached.predicted === true,
         provisional: cached.provisional === true, failed: cached.failed === true, connectionIssue: cached.connectionIssue, skipped: cached.skipped === true });
     }
 
     const epoch = platformEpochs.get(platform) || 0;
-    const record = { tags: cached?.tags || [], predicted: cached?.predicted === true, provisional: cached?.provisional === true, expiresAt: 0, pending: null };
+    const coverage = { imageCount: evidence.imageURLs?.length || 0, imageOnly: !!evidence.imageOnly };
+    const record = { ...coverage, tags: cached?.tags || [], predicted: cached?.predicted === true, provisional: cached?.provisional === true, expiresAt: 0, pending: null };
     const pending = new Promise((resolve) => {
-      pendingBatch.push({ platform, entryID, creatorID, title, entryType, newAppearance, key, resolve });
+      pendingBatch.push({ platform, entryID, creatorID, title, entryType, newAppearance, key, resolve, evidence });
       scheduleDrain();
     }).then((result) => {
       if (epoch !== (platformEpochs.get(platform) || 0)) return null;
@@ -365,7 +391,7 @@
         provisional: latest.provisional === true, failed: latest.failed === true, connectionIssue: latest.connectionIssue, skipped: latest.skipped === true
       };
       if (result?.skipped) {
-        sourceCache.set(key, { tags: [], skipped: true, expiresAt: Date.now() + CACHE_TTL_MS, pending: null });
+        sourceCache.set(key, { ...coverage, tags: [], skipped: true, expiresAt: Date.now() + CACHE_TTL_MS, pending: null });
         return { tags: [], skipped: true };
       }
       if (result?.pending || !result || result.failureCode === "connectionIssue") {
@@ -375,14 +401,14 @@
         const retry = retained ? { tags: retained, predicted: record.predicted, provisional: true }
           : result?.pending ? { tags: TAGGING_TAGS, provisional: true }
           : { tags: failureTags("connectionIssue"), failed: true, connectionIssue: true };
-        sourceCache.set(key, { ...retry, expiresAt: Date.now() + PENDING_TTL_MS, pending: null });
+        sourceCache.set(key, { ...coverage, ...retry, expiresAt: Date.now() + PENDING_TTL_MS, pending: null });
         prune();
         return retry;
       }
       const failed = Boolean(result.failureCode);
       const display = failed ? failureTags(result.failureCode) : displayTags(result.tags);
       const predicted = Boolean(result && result.predicted);
-      sourceCache.set(key, { tags: display, predicted, provisional: false, failed,
+      sourceCache.set(key, { ...coverage, tags: display, predicted, provisional: false, failed,
         expiresAt: Date.now() + CACHE_TTL_MS, pending: null });
       prune();
       return { tags: display, predicted, provisional: false, failed };
@@ -411,15 +437,21 @@
       else byPlatform.set(job.platform, [job]);
     }
     for (const [platform, jobs] of byPlatform) {
-      for (let index = 0; index < jobs.length; index += MAX_BATCH_ITEMS) {
-        dispatchBatch(platform, jobs.slice(index, index + MAX_BATCH_ITEMS));
+      // Image downloads should never hold up a screen of text lookups.
+      const plain = [];
+      for (const job of jobs) {
+        if (job.evidence.imageURLs) dispatchBatch(platform, [job]);
+        else plain.push(job);
+      }
+      for (let index = 0; index < plain.length; index += MAX_BATCH_ITEMS) {
+        dispatchBatch(platform, plain.slice(index, index + MAX_BATCH_ITEMS));
       }
     }
   }
 
   function dispatchBatch(platform, jobs) {
     const items = jobs.map((job) => ({
-      entryID: job.entryID, creatorID: job.creatorID, title: job.title,
+      entryID: job.entryID, creatorID: job.creatorID, title: job.title, ...job.evidence,
       ...(job.entryType ? { entryType: job.entryType } : {}),
       ...(job.newAppearance ? { newAppearance: true } : {})
     }));
@@ -430,7 +462,7 @@
         } else {
           // The batch route is unavailable (e.g. a worker still on the old build).
           // Fall back to a single request so a rollout skew never blanks the feed.
-          sendSingle(job.platform, job.entryID, job.creatorID, job.title, job.entryType, job.newAppearance).then(job.resolve);
+          sendSingle(job.platform, job.entryID, job.creatorID, job.title, job.entryType, job.newAppearance, job.evidence).then(job.resolve);
         }
       }
     });
@@ -454,11 +486,11 @@
     });
   }
 
-  function sendSingle(platform, entryID, creatorID, title, entryType, newAppearance = false) {
+  function sendSingle(platform, entryID, creatorID, title, entryType, newAppearance = false, evidence = {}) {
     return new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage(
-          { type: "vault-classifier-video-tags", platform, entryID, creatorID, title,
+          { type: "vault-classifier-video-tags", platform, entryID, creatorID, title, ...evidence,
             ...(entryType ? { entryType } : {}),
             ...(newAppearance ? { newAppearance: true } : {}) },
           (response) => {
@@ -484,8 +516,9 @@
   function fetchTaxonomy(platform) {
     if (!global.chrome?.runtime?.sendMessage) return Promise.resolve(null);
     const cached = taxonomyCache.get(platform);
-    if (cached?.pending) return cached.pending;
-    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
+    const richer = moreEvidence(cached, evidence);
+    if (cached?.pending && !richer) return cached.pending;
+    if (cached && !richer && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
     const pending = new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage({ type: "vault-classifier-classifier-taxonomy", platform }, (response) => {
@@ -1070,22 +1103,42 @@
         || state.epoch !== (platformEpochs.get(state.platform) || 0)
         || state.root.isConnected === false) return;
       if (!state.title) return scheduleProvisionalRecheck(state);
-      request(state.platform, state.entryID, state.creatorID, state.title, state.entryType).then(result => settleState(state, result));
+      request(state.platform, state.entryID, state.creatorID, state.title, state.entryType, false, state.evidence).then(result => settleState(state, result));
     }, PENDING_TTL_MS + 200);
   }
 
-  function observe({ platform, entryID, creatorID, title, entryType, root, anchor = null, kind = "card" } = {}) {
+  function observe({ platform, entryID, creatorID, title, text, entryType, evidencePolicy, root, anchor = null, kind = "card" } = {}) {
     const key = boundedIdentity(platform, entryID);
     if (!key || !root || root.isConnected === false) return;
-    if (sourceCache.get(key)?.skipped && sourceCache.get(key).expiresAt > Date.now()) {
+    creatorID = boundedIdentity(platform, creatorID) ? creatorID : `${platform}:collab:${entryID.slice(platform.length + 1)}`;
+    title = typeof title === "string" ? title.trim() : "";
+    let state = stateByRoot.get(root);
+    const evidence = {};
+    const isPost = entryType === "post" || (platform === "twitter" && ["other", "mixed"].includes(entryType));
+    if (text && isPost) evidence.text = postExcerpt(text, evidencePolicy?.postWordLimit);
+    // Only look for attachments on an enabled surface. The worker rechecks
+    // current group consent before touching a CDN or sending any pixels.
+    if (C?.acceptsImage?.(evidencePolicy, platform, entryType)) {
+      const urls = C.classificationImageURLs(platform, entryType, root, entryID);
+      if (urls.length) evidence.imageURLs = urls;
+    }
+    if (isPost && !title && !evidence.text) {
+      // Without pixels this is a saved-only lookup. Never infer from the placeholder.
+      title = "[Image-only post]";
+      evidence.imageOnly = true;
+    }
+    const prior = sourceCache.get(key);
+    if (prior?.skipped && prior.expiresAt > Date.now() && !moreEvidence(prior, evidence)) {
       forget(root);
       return;
     }
-    creatorID = boundedIdentity(platform, creatorID) ? creatorID : `${platform}:collab:${entryID.slice(platform.length + 1)}`;
-    title = typeof title === "string" ? title.trim() : "";
     startReattachObserver();
-    let state = stateByRoot.get(root);
-    const unchanged = state?.key === key && state.title === title && state.entryType === entryType;
+    const unchanged = state?.key === key && state.title === title && state.entryType === entryType
+      && state.evidence?.text === evidence.text && state.evidence?.imageURLs?.length === evidence.imageURLs?.length;
+    if (!unchanged && state?.key === key && !sourceCache.get(key)?.pending
+        && (state.evidence?.text !== evidence.text || (isPost && title !== state.title && !evidence.imageOnly))) {
+      sourceCache.delete(key);
+    }
     if (!state || state.key !== key) {
       removeState(state);
       state = {
@@ -1119,6 +1172,7 @@
       if (creatorID) state.creatorID = creatorID;
       if (entryType) state.entryType = entryType;
     }
+    state.evidence = evidence;
     state.epoch = platformEpochs.get(platform) || 0;
     devLog("observe", { platform, entry: entryID, creator: creatorID });
     const cached = sourceCache.get(key);
@@ -1136,7 +1190,7 @@
     state.needsRefresh = false;
     const newAppearance = state.newAppearancePending === true;
     state.newAppearancePending = false;
-    request(platform, entryID, state.creatorID, state.title, state.entryType, newAppearance).then((result) => {
+    request(platform, entryID, state.creatorID, state.title, state.entryType, newAppearance, state.evidence).then((result) => {
       devLog("result", {
         entry: entryID,
         state: result ? (result.provisional ? "tagging" : ((result.tags && result.tags.length) ? "tags" : "none")) : "null"
@@ -1168,7 +1222,8 @@
         continue;
       }
       const predicted = item.predicted === true;
-      sourceCache.set(key, { tags: display, predicted, provisional: item.pending === true, failed,
+      sourceCache.set(key, { imageCount: prior?.imageCount, imageOnly: prior?.imageOnly,
+        tags: display, predicted, provisional: item.pending === true, failed,
         skipped: item.skipped === true,
         expiresAt: Date.now() + (item.pending ? PENDING_TTL_MS : CACHE_TTL_MS), pending: null });
       for (const state of [...mountedStates]) {
@@ -1273,5 +1328,5 @@
     removeState(state);
     if (state.kind !== "page") global.cbReapplyTagFilters?.(root);
   }
-  global.VaultClassifierTagUI = Object.freeze({ observe, clearPlatform, forget, setAvailable, rebindPage, youtubeTargetTags });
+  global.VaultClassifierTagUI = Object.freeze({ postExcerpt, observe, clearPlatform, forget, setAvailable, rebindPage, youtubeTargetTags });
 })(typeof globalThis !== "undefined" ? globalThis : this);

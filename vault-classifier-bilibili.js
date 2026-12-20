@@ -66,16 +66,17 @@
         if (!entry) continue;
         const source = core.firstAnchor(card, ['a[href*="space.bilibili.com/"]'], (anchor) => Boolean(core.normalizedSourceIdentity("bilibili", anchor.href)));
         const videoID = videoIDFromHref(entry.href);
+        const title = core.firstText(card, ['h1, h2, h3', '.title', '[title]']) || core.compactText(entry.getAttribute("title") || entry.textContent, 500);
         if (!source) {
-          // No uploader link (some search-result and ranking cards render the
-          // uploader as plain text; verified live 2026-09-23: 5 of 50 search
-          // cards). Still tag the title, keyed per video, like a creator-less
-          // YouTube Short — nothing is collected without a verifiable source.
-          if (videoID && typeof observe === "function") {
+          // Pill-only on search/ranking cards without a verifiable uploader.
+          if (videoID && title && typeof observe === "function") {
             observe({
               presentationRoot: card,
+              entryType: "video",
               entryID: `bilibili:video:${videoID}`,
-              title: core.firstText(card, ['h1, h2, h3', '.title', '[title]']) || core.compactText(entry.getAttribute("title") || entry.textContent, 500)
+              creatorID: `bilibili:collab:video:${videoID}`,
+              entryURL: entry.href,
+              title
             });
           }
           continue;
@@ -90,7 +91,7 @@
           entryURL: entry.href,
           sourceURL: source.href,
           sourceName: cardSourceName(card, source),
-          title: core.firstText(card, ['h1, h2, h3', '.title', '[title]']) || core.compactText(entry.getAttribute("title") || entry.textContent, 500),
+          title,
           // Generic "desc" matches also include hidden feedback/status UI.
           text: core.firstText(card, [".bili-video-card__av--desc", ".bili-video-card__info--desc"], 16000),
           sourceIconURL: core.sourceIconFromVerifiedSource("bilibili", source, global.location.href),
