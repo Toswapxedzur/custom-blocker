@@ -74,6 +74,11 @@ const video = card("ytd-video-renderer", `
   <a href="/watch?v=abcdefghijk"><img src="${stale}"><img src="${thumb}?sqp=tracking&other=1">
     <img src="${thumb.replace("hq720", "hqdefault")}"></a>`);
 for (const type of ["video", "short", "live"]) assert.deepEqual(urls("youtube", type, video, videoID), [thumb]);
+const shortURL = thumb.replace("hq720", "sardefault");
+const short = card("ytm-shorts-lockup-view-model",
+  `<a href="/shorts/abcdefghijk" aria-hidden="true"><yt-thumbnail-view-model><img src="${shortURL}?sqp=tracking"></yt-thumbnail-view-model></a>`);
+assert.deepEqual(urls("youtube", "short", short, videoID), [shortURL]);
+assert.deepEqual(urls("youtube", "short", short, "youtube:video:abcdefghijz"), []);
 video.setAttribute("is-ad", "");
 assert.deepEqual(urls("youtube", "video", video, videoID), []);
 const postID = "youtube:post:Real123";

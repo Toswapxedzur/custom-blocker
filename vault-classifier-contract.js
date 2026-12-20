@@ -560,7 +560,7 @@
     url.search = "";
     switch (kind) {
       case "thumbnail": {
-        const match = pathname.match(/^\/(?:vi|vi_webp|vi_live)\/([\w-]{11})\/(?:[0-3]|(?:hq|mq|sd|maxres)?default|hq720|oardefault)(?:_(?:live|oar\d|custom_\d))?\.(?:jpg|webp)$/);
+        const match = pathname.match(/^\/(?:vi|vi_webp|vi_live)\/([\w-]{11})\/(?:[0-3]|(?:hq|mq|sd|maxres)?default|hq720|oardefault|sardefault)(?:_(?:live|oar\d|custom_\d))?\.(?:jpg|webp)$/);
         return hostname === "i.ytimg.com" && match?.[1] === id ? url.href : null;
       }
       case "community":
@@ -794,7 +794,7 @@
         || !kind || !url || approvedMedia(kind, url, entryID.split(":")[2]) !== url
         || typeof global.OffscreenCanvas !== "function" || typeof global.createImageBitmap !== "function") return null;
       controller = new AbortController();
-      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); });
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 10000); });
       return await Promise.race([loadJPEG(url, controller.signal, byteLimit), timeout]);
     } catch (_) {
       return null;
