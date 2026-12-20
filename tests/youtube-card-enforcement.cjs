@@ -183,6 +183,15 @@ async function exercise(w) {
     doc.body.append(card);
     return card;
   }
+  const retained = fixture("ytd-browse",
+    `<ytd-rich-item-renderer><h3><a href="${watch(50)}">Retained</a></h3></ytd-rich-item-renderer>`);
+  retained.hidden = true;
+  await wait(360);
+  assert(!requests.concat(history).some(r => r.entryID === key(50)));
+  retained.hidden = false;
+  await until(() => hosts(retained).length === 1 && requests.some(r => r.entryID === key(50)), "route restored");
+  retained.hidden = true;
+  await until(() => !hosts(retained).length, "retained page still subscribed");
   const collection = fixture("ytd-rich-item-renderer",
     `<yt-lockup-view-model><yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
      <h3><a href="${watch(51)}&list=PL1">Playlist</a></h3></yt-lockup-view-model>`);

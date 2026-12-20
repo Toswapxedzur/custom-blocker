@@ -655,8 +655,12 @@
     if (!response.queued) reportDiagnostic("collection-accepted");
   }
 
+  const retainedPage = "ytd-browse,ytd-search,ytd-watch-flexy";
   function collectCard(card) {
-    if (typeof isYouTubeHomePlaylist === "function" && isYouTubeHomePlaylist(card)) {
+    // YouTube retains the previous route in the same document. Its cards
+    // must not start or retry lookups under the new page's owner.
+    if (card.closest?.(retainedPage)?.hasAttribute?.("hidden")
+        || (typeof isYouTubeHomePlaylist === "function" && isYouTubeHomePlaylist(card))) {
       pendingHeadings.delete(card);
       return TagUI?.forget?.(card);
     }
@@ -944,6 +948,10 @@
         continue;
       }
       if (mutation.type === "attributes") {
+        if (mutation.attributeName === "hidden") {
+          if (mutation.target.matches?.(retainedPage)) discoverCards(mutation.target);
+          continue;
+        }
         // A lazy-image source is an explicit signal that the author avatar is now
         // usable. Re-collect just that card without the normal debounce, so the
         // local app starts its bounded icon download at feed-load time. Resolve
@@ -987,7 +995,7 @@
     subtree: true,
     attributes: true,
     characterData: true,
-    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "href", "title", "is-ad", "is-promoted", "video-id", "is-active"]
+    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "hidden", "href", "title", "is-ad", "is-promoted", "video-id", "is-active"]
   });
   if (document.documentElement) observeRenderedEvidence(document.documentElement);
   else document.addEventListener("DOMContentLoaded", () => observeRenderedEvidence(document.documentElement), { once: true });
