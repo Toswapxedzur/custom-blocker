@@ -2,7 +2,7 @@
 //
 // This is deliberately separate from ordinary platform feed matching. It accepts
 // only bounded DOM evidence and turns a missing/invalid/shared-hub failure
-// into a fail-open result. It never contacts a web service.
+// into a fail-open result. Only an explicit classificationJPEG call fetches media.
 (function (global) {
   "use strict";
 
@@ -505,6 +505,305 @@
     return typeof candidate === "string" && /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
   }
 
+  // This is transient tagging input, separate from source icons, collection
+  // metadata and fingerprints. Keep the card and worker allowlists identical.
+  function imageEvidencePolicy(raw) {
+    const own = key => raw && Object.hasOwn(raw, key) ? raw[key] : undefined;
+    const limit = own("postWordLimit");
+    const types = own("enabledYouTubeEntryTypes");
+    return {
+      videoThumbnails: own("videoThumbnails") === true,
+      postImages: own("postImages") === true,
+      otherImages: own("otherImages") === true,
+      postWordLimit: Number.isInteger(limit) && limit >= 1 && limit <= 1000 ? limit : 100,
+      enabledYouTubeEntryTypes: Array.isArray(types)
+        ? [...new Set(types.filter(type => ["video", "short", "live", "post"].includes(type)))] : []
+    };
+  }
+
+  function acceptsImage(policy, platform, entryType) {
+    const safe = imageEvidencePolicy(policy);
+    if (platform === "youtube") {
+      if (!safe.enabledYouTubeEntryTypes.includes(entryType)) return false;
+      return entryType === "post" ? safe.postImages : safe.videoThumbnails;
+    }
+    if (platform === "bilibili") return entryType === "video" && safe.videoThumbnails;
+    if (platform === "twitter" && entryType === "other") return safe.otherImages;
+    if (platform === "twitter" && entryType === "mixed") return safe.postImages && safe.otherImages;
+    return (platform === "reddit" || platform === "twitter") && entryType === "post" && safe.postImages;
+  }
+
+  function mediaKind(platform, type, entryID) {
+    if (typeof entryID !== "string") return null;
+    if (platform === "youtube") {
+      if (type === "post" && /^youtube:post:[\w-]{3,128}$/.test(entryID)) return "community";
+      if (["video", "short", "live"].includes(type) && /^youtube:video:[\w-]{11}$/.test(entryID)) return "thumbnail";
+    }
+    if (platform === "bilibili" && type === "video" && /^bilibili:video:BV[\w-]{3,128}$/.test(entryID)) return "cover";
+    if (platform === "reddit" && type === "post" && /^reddit:post:[\w-]{3,128}$/.test(entryID)) return "reddit";
+    if (platform === "twitter" && /^twitter:status:\d{6,32}$/.test(entryID)) {
+      if (type === "post") return "photo";
+      if (type === "other") return "preview";
+      if (type === "mixed") return "mixed";
+    }
+    return null;
+  }
+
+  function approvedMedia(kind, raw, id) {
+    if (kind === "mixed") return approvedMedia("photo", raw, id) || approvedMedia("preview", raw, id);
+    if (typeof raw !== "string" || raw.length > 2048 || !raw.startsWith("https://")) return null;
+    const url = new URL(raw);
+    if (url.href !== raw || url.username || url.password || url.port || raw.includes("#")) return null;
+    const { hostname, pathname, search } = url;
+    // Never carry through arbitrary query strings. Only Reddit's signed image
+    // transformations and Twitter's typed size/format have query semantics here.
+    url.search = "";
+    switch (kind) {
+      case "thumbnail": {
+        const match = pathname.match(/^\/(?:vi|vi_webp|vi_live)\/([\w-]{11})\/(?:[0-3]|(?:hq|mq|sd|maxres)?default|hq720|oardefault)(?:_(?:live|oar\d|custom_\d))?\.(?:jpg|webp)$/);
+        return hostname === "i.ytimg.com" && match?.[1] === id ? url.href : null;
+      }
+      case "community":
+        return hostname === "yt3.ggpht.com"
+          && /^\/[\w-]{16,512}=[sw]\d{3,4}(?:-h\d{2,4})?(?:-(?:c|p|rw|nd|df|v1|fcrop64=1,[a-fA-F0-9]{16})){0,10}$/.test(pathname)
+          ? url.href : null;
+      case "cover":
+        return /^i[0-2]\.hdslb\.com$/.test(hostname)
+          && /^\/bfs\/archive\/[\w-]{8,128}\.(?:jpg|jpeg|png|webp)(?:@[\w!_-]{1,80}\.(?:webp|avif|jpg))?$/.test(pathname)
+          ? url.href.replace(/\.avif$/, ".webp") : null;
+      case "reddit": {
+        if (!/^\/[\w-]{6,200}\.(?:png|jpe?g|webp)$/i.test(pathname)) return null;
+        if (hostname === "i.redd.it") return url.href;
+        if (hostname !== "preview.redd.it") return null;
+        if (!search) return url.href;
+        const parts = search.slice(1).split("&");
+        if (parts.length !== new Set(parts.map(pair => pair.split("=")[0])).size) return null;
+        return parts.every(pair => /^(?:(?:width|height)=\d{1,4}|crop=(?:smart|center)|auto=webp|format=(?:pjpg|png|webp)|s=[a-f\d]{40})$/.test(pair)) ? raw : null;
+      }
+      case "photo":
+      case "preview": {
+        if (hostname !== "pbs.twimg.com") return null;
+        const path = kind === "photo" ? /^\/media\/[\w-]{6,80}(?:\.(?:jpg|png|webp))?$/
+          : /^\/card_img\/\d{6,24}\/[\w-]{6,80}(?:\.(?:jpg|png|webp))?$/;
+        if (!path.test(pathname)) return null;
+        if (pathname.includes(".")) return url.href;
+        const format = new URLSearchParams(search).get("format");
+        return ["jpg", "png", "webp"].includes(format) ? url.href + "?format=" + format + "&name=small" : null;
+      }
+      default: return null;
+    }
+  }
+
+  const MEDIA_SELECTORS = Object.freeze({
+    thumbnail: 'ytd-thumbnail img, yt-thumbnail-view-model img, a#thumbnail img, a[href*="/shorts/"] img, a[href*="watch?"] img, a[href*="/live/"] img',
+    community: "ytd-backstage-image-renderer img",
+    cover: 'a[href*="/video/BV"] img',
+    reddit: '[slot="post-media-container"] img, [data-post-click-location="image"] img, shreddit-gallery img, gallery-carousel img, img[slot="image"]',
+    photo: '[data-testid="tweetPhoto"] img',
+    preview: '[data-testid="card.wrapper"] img, [data-testid="card.layoutLarge.media"] img, [data-testid="card.layoutSmall.media"] img'
+  });
+  const EXCLUDED_MEDIA = [
+    "[hidden]", "[is-ad]", "[is-promoted]", "[promoted]", ".promoted", ".ad-report",
+    "ytd-ad-slot-renderer", "ytd-promoted-video-renderer", "ytd-promoted-sparkles-web-renderer",
+    "ytd-in-feed-ad-layout-renderer", "ytd-comment-thread-renderer", "ytd-comment-renderer", "#comments",
+    "ytd-comment-view-model", "#shared-post", "#avatar", "#avatar-link", "yt-avatar-shape", ".avatar",
+    "shreddit-comment", "shreddit-crosspost", "blockquote", '[data-testid="quoteTweet"]',
+    '[data-testid^="UserAvatar-Container"]', '[data-testid="placementTracking"]'
+  ].join(",");
+
+  const COMMUNITY_POST = "ytd-post-renderer, ytd-backstage-post-renderer";
+
+  function communityOwner(root, id) {
+    // Match the collector's own permalink. Captions, replies and attachments
+    // can link to an entirely different post or contain another post renderer.
+    const owner = root.matches(COMMUNITY_POST) ? root : root.querySelector(COMMUNITY_POST) || root;
+    for (const link of owner.querySelectorAll('a[href*="/post/"]')) {
+      if ((link.closest(COMMUNITY_POST) || root) !== owner
+        || link.closest("#content-text, #home-content-text, #attachment, " + EXCLUDED_MEDIA)) continue;
+      try {
+        const url = new URL(link.getAttribute("href"), "https://www.youtube.com/");
+        if (url.protocol !== "https:" || !isTrustedYouTubeURL(url.href)) continue;
+        const match = url.pathname.match(/^\/post\/([\w-]{3,128})\/?$/);
+        if (match) return match[1] === id ? owner : null;
+      } catch (_) { /* Not a permalink. */ }
+    }
+    return null;
+  }
+
+  function ownsMedia(kind, root, image, id) {
+    const anchor = image.closest("a[href]");
+    const href = anchor && root.contains(anchor) ? anchor.getAttribute("href") : null;
+    if (kind === "thumbnail") return !href || youtubeVideoIDFromURL(href, "https://www.youtube.com/") === id;
+    if (kind === "community") {
+      const embedded = image.closest("ytd-video-renderer, ytd-rich-grid-media, yt-lockup-view-model, #content-text, #home-content-text");
+      return (image.closest(COMMUNITY_POST) || root) === root && (!embedded || !root.contains(embedded));
+    }
+    if (kind === "cover") {
+      if (!href) return false;
+      const link = new URL(href, "https://www.bilibili.com/");
+      return isTrustedCollectionURL("bilibili", link.href) && link.pathname.replace(/\/$/, "") === "/video/" + id;
+    }
+    if (kind === "reddit") {
+      const post = image.closest("shreddit-post");
+      if (post !== root || (post.id && post.id !== "t3_" + id)) return false;
+      const link = post.getAttribute("permalink");
+      if (!link) return !!post.id;
+      const url = new URL(link, "https://www.reddit.com/");
+      return isTrustedCollectionURL("reddit", url.href) && url.pathname.match(/^\/r\/[^/]+\/comments\/([\w-]+)(?:\/|$)/)?.[1] === id;
+    }
+    if (image.closest("article") !== root || root.querySelector('[data-testid="promotedIndicator"]')) return false;
+    const quote = image.closest('div[role="link"]');
+    if (quote && root.contains(quote) && quote.querySelector('[data-testid="User-Name"], [data-testid="tweetText"]')) return false;
+    const route = kind === "photo" ? href : root.querySelector('a[href*="/status/"]')?.getAttribute("href");
+    if (!route) return false;
+    const link = new URL(route, "https://x.com/");
+    const match = link.pathname.match(/^\/[\w]+\/status\/(\d+)(\/photo\/[1-4])?\/?$/);
+    return isTrustedCollectionURL("twitter", link.href) && match?.[1] === id && (kind !== "photo" || !!match[2]);
+  }
+
+  function renderedMedia(image) {
+    if (image.closest(EXCLUDED_MEDIA)) return false;
+    if (image.checkVisibility) return image.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
+    const view = image.ownerDocument.defaultView;
+    for (let node = image; node; node = node.parentElement) {
+      const style = view.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+
+  function classificationImageURLs(platform, entryType, root, entryID) {
+    const kind = mediaKind(platform, entryType, entryID);
+    if (!kind || !root?.isConnected || root.nodeType !== 1) return [];
+    if (kind === "mixed") {
+      // Keep ownership and CDN checks specific to each attachment. A card
+      // preview URL under a tweetPhoto node is invalid even with both enabled.
+      const photos = classificationImageURLs(platform, "post", root, entryID);
+      const previews = classificationImageURLs(platform, "other", root, entryID);
+      return photos.concat(previews).slice(0, 20);
+    }
+    const limit = kind === "thumbnail" || kind === "cover" ? 1 : 20;
+    const images = new Map();
+    const id = entryID.split(":")[2];
+    if (kind === "community") {
+      root = communityOwner(root, id);
+      if (!root) return [];
+    }
+    for (const image of root.querySelectorAll(MEDIA_SELECTORS[kind])) {
+      try {
+        if (!renderedMedia(image) || !ownsMedia(kind, root, image, id)) continue;
+        const src = image.currentSrc || image.getAttribute("src");
+        const url = approvedMedia(kind, src?.startsWith("//") ? "https:" + src : src, id);
+        if (!url) continue;
+        const key = kind === "community" ? url.split("=")[0] : url.split("?")[0];
+        if (!images.has(key)) images.set(key, url);
+        if (images.size === limit) break;
+      } catch (_) { /* Invalid or incomplete rendered candidate. */ }
+    }
+    return Array.from(images.values());
+  }
+
+  const MAX_DOWNLOAD_BYTES = 3 * 1024 * 1024;
+  function safeImageSize(width, height) {
+    return width >= 32 && height >= 32 && width <= 4096 && height <= 4096 && width * height <= 8000000;
+  }
+
+  // Reject oversized rasters before allocating a bitmap. The browser decoder
+  // still validates the full file and we recheck its actual output below.
+  function safeRaster(bytes, type) {
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (type === "image/png" && data.getUint32(0) === 0x89504e47 && data.getUint32(12) === 0x49484452)
+      return safeImageSize(data.getUint32(16), data.getUint32(20));
+    if (type === "image/webp" && data.getUint32(0) === 0x52494646 && data.getUint32(8) === 0x57454250) {
+      switch (data.getUint32(12)) {
+        case 0x56503820: // VP8 (lossy)
+          return safeImageSize(data.getUint16(26, true) & 16383, data.getUint16(28, true) & 16383);
+        case 0x5650384c: { // VP8L (lossless)
+          const bits = data.getUint32(21, true);
+          return safeImageSize((bits & 16383) + 1, ((bits >>> 14) & 16383) + 1);
+        }
+        case 0x56503858: // VP8X (extended, static only)
+          return !(bytes[20] & 2) && safeImageSize((data.getUint32(24, true) & 0xffffff) + 1,
+            (data.getUint32(27, true) & 0xffffff) + 1);
+      }
+    }
+    if (type === "image/jpeg" && data.getUint16(0) === 0xffd8) {
+      for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff;) {
+        if (bytes[i + 1] === 0xff) { i++; continue; }
+        const size = data.getUint16(i + 2);
+        if (size < 2 || size > bytes.length - i - 2) return false;
+        if ([0xc0, 0xc1, 0xc2].includes(bytes[i + 1])) return safeImageSize(data.getUint16(i + 7), data.getUint16(i + 5));
+        if (bytes[i + 1] === 0xda) return false;
+        i += 2 + size;
+      }
+    }
+    return false;
+  }
+
+  async function loadJPEG(url, signal, byteLimit) {
+    const response = await global.fetch(url, {
+      credentials: "omit", redirect: "error", cache: "no-store", referrer: "", referrerPolicy: "no-referrer",
+      headers: { Accept: "image/jpeg,image/webp,image/png" }, signal
+    });
+    const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (response.status !== 200 || response.redirected || (response.url && response.url !== url)
+      || !["image/jpeg", "image/png", "image/webp"].includes(type)
+      || Number(response.headers.get("content-length")) > MAX_DOWNLOAD_BYTES) return null;
+    const reader = response.body.getReader();
+    const chunks = [];
+    let length = 0;
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MAX_DOWNLOAD_BYTES || chunks.length >= 4096) return null;
+      chunks.push(value);
+    }
+    if (!length || signal.aborted) return null;
+    const blob = new Blob(chunks, { type });
+    if (!safeRaster(new Uint8Array(await blob.arrayBuffer()), type) || signal.aborted) return null;
+    const bitmap = await global.createImageBitmap(blob);
+    try {
+      if (signal.aborted || !safeImageSize(bitmap.width, bitmap.height)) return null;
+      // Draw pixels only, never forward source bytes or metadata. Retry at a
+      // smaller size for complex images that exceed the tagging frame budget.
+      const maxEdge = Math.min(512, Math.round(2.5 * Math.sqrt(byteLimit)));
+      for (const [edge, quality] of [[maxEdge, 0.78], [maxEdge * 0.75, 0.65], [maxEdge / 2, 0.55]]) {
+        const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+        const canvas = new global.OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality });
+        if (signal.aborted || jpeg.type !== "image/jpeg") return null;
+        if (jpeg.size && jpeg.size <= byteLimit) {
+          const bytes = new Uint8Array(await jpeg.arrayBuffer());
+          return global.btoa(String.fromCharCode(...bytes));
+        }
+      }
+      return null;
+    } finally { bitmap.close(); }
+  }
+
+  async function classificationJPEG(platform, entryType, url, entryID, byteLimit = 42000) {
+    let timer, controller;
+    try {
+      const kind = mediaKind(platform, entryType, entryID);
+      if (!Number.isInteger(byteLimit) || byteLimit < 2000 || byteLimit > 42000
+        || !kind || !url || approvedMedia(kind, url, entryID.split(":")[2]) !== url
+        || typeof global.OffscreenCanvas !== "function" || typeof global.createImageBitmap !== "function") return null;
+      controller = new AbortController();
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); });
+      return await Promise.race([loadJPEG(url, controller.signal, byteLimit), timeout]);
+    } catch (_) {
+      return null;
+    } finally {
+      if (controller) controller.abort();
+      if (timer != null) clearTimeout(timer);
+    }
+  }
+
   function entryFingerprint(entry) {
     if (!isPlainRecord(entry) || !isPlainRecord(entry.evidence)) return null;
     const evidence = entry.evidence;
@@ -544,6 +843,10 @@
     isTrustedYouTubeURL,
     isTrustedCollectionURL,
     isTrustedSourceIconURL,
+    imageEvidencePolicy,
+    acceptsImage,
+    classificationImageURLs,
+    classificationJPEG,
     youtubeCardVideo,
     youtubeVideoIDFromURL,
     entryFingerprint,

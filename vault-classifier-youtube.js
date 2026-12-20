@@ -29,6 +29,9 @@
     "#content #content-text"
   ];
   const PLATFORM = "youtube";
+  const POST_SELECTOR = "ytd-post-renderer, ytd-backstage-post-thread-renderer, ytd-backstage-post-renderer";
+  const POST_CAPTIONS = "#home-content-text, #content-text";
+  const POST_NESTED = "#attachment, #shared-post, #comments, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer";
   // YouTube often inserts an author image element before assigning its source.
   // Observe every supported lazy-image attribute so a source icon URL reaches the
   // local cache as soon as the feed finishes rendering it.
@@ -39,6 +42,7 @@
   // Tagging can be off while collection stays on (tagging schedule / pause):
   // cards are still collected for History but never sent for tags.
   let taggingEnabled = false;
+  let evidencePolicy = null;
   let pageTimer = null;
   let activePage = null;
   const watchHeadings = new WeakMap();
@@ -166,11 +170,27 @@
     return C.youtubeCardVideo(root, location.href)?.id || null;
   }
 
+  function isPost(root) {
+    return root.matches(POST_SELECTOR) || Boolean(root.querySelector(POST_SELECTOR));
+  }
+
+  // A thread can contain a video, a quoted post, and comments with their own
+  // #content-text, author and links. None identify the surrounding post.
+  function isPostPart(element) {
+    return !element.closest(POST_NESTED) && element.closest(CARD_SELECTOR)?.matches(POST_SELECTOR);
+  }
+
   function findPostID(root) {
-    const link = root.querySelector('a[href*="/post/"]');
-    const href = link ? (link.getAttribute("href") || "") : "";
-    const match = href.match(/\/post\/([A-Za-z0-9_-]{3,128})/);
-    return match ? match[1] : null;
+    for (const link of root.querySelectorAll('a[href*="/post/"]')) {
+      if (link.closest(POST_CAPTIONS) || !isPostPart(link)) continue;
+      try {
+        const url = new URL(link.getAttribute("href"), location.href);
+        if (url.protocol !== "https:" || !/(^|\.)youtube\.com$/i.test(url.hostname)) continue;
+        const match = url.pathname.match(/^\/post\/([A-Za-z0-9_-]{3,128})\/?$/);
+        if (match) return match[1];
+      } catch (_) {}
+    }
+    return null;
   }
 
   function isAdvertisement(root) {
@@ -187,9 +207,7 @@
   }
 
   function cardEntryType(card, metadataLine) {
-    const postSelector = "ytd-post-renderer, ytd-backstage-post-thread-renderer, ytd-backstage-post-renderer";
     const shortSelector = "ytd-reel-item-renderer, yt-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2";
-    if (card.matches(postSelector) || card.querySelector(postSelector)) return "post";
     if (card.matches(shortSelector) || card.querySelector(shortSelector)
       || card.querySelector('a[href*="/shorts/"]')) return "short";
     const badges = Array.from(card.querySelectorAll("ytd-badge-supported-renderer, #badges, [aria-label]"))
@@ -200,8 +218,8 @@
     return "video";
   }
 
-  function findSource(root) {
-    const fallbackName = () => selectorText(root, [
+  function findSource(root, post = false) {
+    const fallbackName = () => post ? null : selectorText(root, [
       "#channel-name #text",
       "ytd-channel-name #text",
       "#owner #text",
@@ -212,6 +230,7 @@
       let firstMatch = null;
       for (const selector of selectors) {
         for (const link of root.querySelectorAll(selector)) {
+          if (post && (!isPostPart(link) || link.closest(POST_CAPTIONS))) continue;
           const href = link.getAttribute("href") || "";
           const match = href.match(pattern);
           if (!match) continue;
@@ -295,7 +314,7 @@
     }
   }
 
-  function sourceIconURL(root, source) {
+  function sourceIconURL(root, source, post = false) {
     if (!root || !source?.id || typeof C.isTrustedSourceIconURL !== "function") {
       reportSourceIconDebug("source-missing");
       return null;
@@ -314,12 +333,14 @@
     // excludes video thumbnails and comments while allowing a handle avatar
     // link to differ from an adjacent /channel/UC creator link.
     for (const link of root.querySelectorAll?.("a#avatar-link[href]") || []) {
+      if (post && (!isPostPart(link) || link.closest(POST_CAPTIONS))) continue;
       if (!authorAnchors.includes(link)) authorAnchors.push(link);
     }
     // Current YouTube feed cards use a separate, unlabelled creator link for
     // the image. It is usable only when it resolves to the exact creator that
     // was already verified from the card's text/owner link.
     for (const link of root.querySelectorAll?.("a[href]") || []) {
+      if (post && (!isPostPart(link) || link.closest(POST_CAPTIONS))) continue;
       if (!authorAnchors.includes(link) && linkMatchesSource(link)) {
         authorAnchors.push(link);
       }
@@ -330,6 +351,7 @@
     // immediately owning metadata component contains a link for the exact
     // creator we already resolved from that card.
     for (const image of root.querySelectorAll?.("yt-lockup-metadata-view-model yt-avatar-shape img") || []) {
+      if (post) continue;
       const metadata = image.closest?.("yt-lockup-metadata-view-model");
       if ([...metadata?.querySelectorAll?.("a[href]") || []].some(linkMatchesSource) && !authorImages.includes(image)) {
         authorImages.push(image);
@@ -385,13 +407,12 @@
 
   // The creator for a card: its own owner link, or the page owner on a channel
   // page where the card omits the redundant channel link.
-  function resolveCardSource(card) {
-    const source = findSource(card);
+  function resolveCardSource(card, post = false) {
+    const source = findSource(card, post);
     return source.id ? source : (pageChannelSource() || source);
   }
 
-  function cardHeading(card, type) {
-    if (type === "post") return selectorElement(card, ["#home-content-text", "#content-text", "#content #content-text"]);
+  function cardHeading(card) {
     if (card.matches?.("ytd-channel-video-player-renderer")) return card.querySelector("#metadata-container #title");
     return selectorElement(card, TITLE_SELECTORS);
   }
@@ -399,13 +420,85 @@
   // Title evidence and a safe place for controls are different on compact
   // rows. Keep pills out of clamped headings, collapsed text and preview links.
   function pillAnchor(card, type, source) {
-    const heading = cardHeading(card, type);
+    const heading = cardHeading(card);
     if (!heading) return source.link || null;
-    if (type === "post") return heading.closest?.("ytd-expander") || heading;
     if (card.matches?.("ytd-child-video-renderer")) return heading.closest?.("a[href]") || heading;
     if (card.matches?.("ytd-playlist-panel-video-renderer")) return heading.closest?.("h4") || heading;
     if (type === "short") return heading.closest?.("h3") || heading;
     return heading;
+  }
+
+  function visiblePostElement(element) {
+    if (element.closest("[hidden], [aria-hidden=true]")) return false;
+    if (element.checkVisibility) return element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+
+  function postCaptionText(node) {
+    // innerText omits display:none descendants, but includes aria-hidden
+    // text. Filter these copies explicitly, also on hosts without innerText.
+    if (!node.querySelector("[aria-hidden=true]") && "innerText" in node) return node.innerText;
+    let text = "";
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) text += child.data;
+      else if (child.nodeType === 1 && visiblePostElement(child)) {
+        text += child.localName === "br" ? " " : postCaptionText(child);
+      }
+    }
+    return text;
+  }
+
+  function postTitle(normalized) {
+    return normalized.slice(0, 500).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+  }
+
+  function collectPost(card) {
+    const id = findPostID(card);
+    if (!id) return TagUI?.forget?.(card);
+    const entryID = `youtube:post:${id}`;
+    // Applying a Vault hide sets aria-hidden. Preserve its verdict until this
+    // card is reused, otherwise dropping the tag would immediately unhide it.
+    if (card.closest('[data-custom-blocker-feed-hidden="true"]')) return TagUI?.forget?.(card, entryID);
+    if (!visiblePostElement(card)) return TagUI?.forget?.(card);
+    const direct = location.pathname.match(/^\/post\/([^/]+)\/?$/)?.[1] === id;
+    const source = resolveCardSource(card, true);
+    let caption = null;
+    let raw = "";
+    for (const node of card.querySelectorAll(POST_CAPTIONS)) {
+      if (!isPostPart(node) || !visiblePostElement(node)) continue;
+      raw = postCaptionText(node);
+      caption = node;
+      if (raw.trim()) break;
+    }
+    if (taggingEnabled) {
+      const excerpt = TagUI?.postExcerpt?.(raw, evidencePolicy.postWordLimit) ?? compactText(raw, 500) ?? "";
+      const title = postTitle(excerpt);
+      if (direct) activePage = { root: card, entryID, title };
+      TagUI?.observe?.({
+        platform: PLATFORM, entryID, creatorID: source.id || `${PLATFORM}:collab:${id}`,
+        entryType: "post", title, ...(excerpt.length > title.length ? { text: excerpt } : {}),
+        evidencePolicy, root: card, kind: direct ? "page" : "card",
+        anchor: caption?.closest("ytd-expander") || caption || source.link || null
+      });
+    }
+    // Derive History from the rendered caption so changing the tagging word
+    // limit leaves its title and deduplication fingerprint unchanged.
+    const title = postTitle(raw.replace(/\s+/gu, " ").trim());
+    if (!title || !source.id) return;
+    const metadata = {
+      sourceName: source.name || "", entryType: "post", canonicalURL: `https://www.youtube.com/post/${id}`
+    };
+    if (source.url) metadata.sourceURL = source.url;
+    const iconURL = sourceIconURL(card, source, true);
+    if (iconURL) metadata.sourceIconURL = iconURL;
+    void collectEntry({
+      platform: PLATFORM, entryID, sourceID: source.id, sourceAliases: source.aliases || [],
+      surface: direct ? "page" : "feed", evidence: { title, suppliedTags: [], metadata }
+    });
   }
 
   function feedEvidence(card) {
@@ -413,16 +506,15 @@
     const metadataLine = Array.from(card.querySelectorAll("#metadata-line span"))
       .map((item) => compactText(item.textContent, 128)).filter(Boolean).slice(0, 3);
     const entryType = cardEntryType(card, metadataLine);
-    const heading = cardHeading(card, entryType);
+    const heading = cardHeading(card);
     const title = compactText(heading?.textContent, 500);
     if (!title) {
       pendingHeadings.delete(card);
       return null;
     }
     const source = resolveCardSource(card);
-    const postID = entryType === "post" ? findPostID(card) : null;
-    const videoID = postID ? null : findVideoID(card);
-    const entryID = videoID ? `youtube:video:${videoID}` : (postID ? `youtube:post:${postID}` : null);
+    const videoID = findVideoID(card);
+    const entryID = videoID ? `youtube:video:${videoID}` : null;
     if (!videoID) pendingHeadings.delete(card);
     if (videoID) {
       // A recycled thumbnail can change before its title link or text. Keep
@@ -458,7 +550,7 @@
       entryType,
       duration: duration || "",
       metadata: metadataLine.join(" · "),
-      canonicalURL: videoID ? `https://www.youtube.com/watch?v=${videoID}` : (postID ? `https://www.youtube.com/post/${postID}` : "")
+      canonicalURL: videoID ? `https://www.youtube.com/watch?v=${videoID}` : ""
     };
     if (source.url) metadata.sourceURL = source.url;
     const iconURL = sourceIconURL(card, source);
@@ -493,9 +585,6 @@
   // earlier reels, and a hidden watch page, in the document); on a watch page
   // its metadata.
   function pageVideoRoot() {
-    if (location.pathname.startsWith("/post/")) {
-      return document.querySelector("ytd-backstage-post-thread-renderer, ytd-post-renderer, ytd-backstage-post-renderer");
-    }
     if (location.pathname.startsWith("/shorts/")) {
       return document.querySelector("ytd-reel-video-renderer[is-active] ytd-reel-player-overlay-renderer")
         || document.querySelector("ytd-reel-video-renderer[is-active]")
@@ -505,15 +594,6 @@
   }
 
   function watchEvidence() {
-    if (location.pathname.startsWith("/post/")) {
-      const postRoot = pageVideoRoot();
-      const post = postRoot && feedEvidence(postRoot);
-      if (!post || !post.entryID?.startsWith("youtube:post:")) {
-        lastWatchEvidenceFailure = "missing-post-evidence";
-        return null;
-      }
-      return { ...post, surface: "page" };
-    }
     const root = document;
     const videoID = C.youtubeVideoIDFromURL(location.href, location.href);
     if (!videoID) {
@@ -596,6 +676,7 @@
           resolve({
             enabled,
             tagging: enabled && response.tagging === true,
+            evidencePolicy: enabled ? response.evidencePolicy : null,
             failed: !(response && response.ok === true)
           });
         });
@@ -670,8 +751,9 @@
       // During a status outage only invalidate obsolete bindings. Do not
       // collect a new title, creator or any other evidence.
       if (taggingEnabled && registeredCards.has(card)) {
-        const video = findVideoID(card);
-        const post = video ? null : findPostID(card);
+        const postCard = isPost(card);
+        const video = postCard ? null : findVideoID(card);
+        const post = postCard ? findPostID(card) : null;
         const current = video ? `youtube:video:${video}` : post ? `youtube:post:${post}` : null;
         TagUI?.forget?.(card, isAdvertisement(card) ? null : current);
       }
@@ -685,6 +767,10 @@
     // renderer that slipped through) must never draw a second pill next to the
     // one the outer card already owns.
     if (!isOutermostCard(card)) return TagUI?.forget?.(card);
+    if (isPost(card)) {
+      pendingHeadings.delete(card);
+      return collectPost(card);
+    }
     // Recognition owns the placeholder; title hydration owns classification.
     // A verified video never waits for an author link (collaborations, Shorts,
     // and partial cards all use a per-video priorless identity until it exists).
@@ -695,12 +781,12 @@
       // A card can expose its durable link before its title hydrates. Keep the
       // provisional pill attached, then re-observe when the title arrives.
       const entryType = cardEntryType(card, []);
-      const id = entryType === "post" ? findPostID(card) : findVideoID(card);
+      const id = findVideoID(card);
       if (!id) return TagUI?.forget?.(card);
       if (taggingEnabled) TagUI?.observe?.({
-        platform: PLATFORM, entryID: `${PLATFORM}:${entryType === "post" ? "post" : "video"}:${id}`,
+        platform: PLATFORM, entryID: `${PLATFORM}:video:${id}`,
         creatorID: source.id || `${PLATFORM}:collab:${id}`, entryType,
-        title: "",
+        title: "", evidencePolicy,
         root: card, anchor: pillAnchor(card, entryType, source)
       });
       return;
@@ -709,7 +795,7 @@
     if (taggingEnabled) TagUI?.observe?.({
       platform: PLATFORM, entryID: entry.entryID,
       creatorID: entry.sourceID || `${PLATFORM}:collab:${entry.entryID.slice(entry.entryID.lastIndexOf(":") + 1)}`,
-      title: entry.evidence.title, entryType: entry.evidence.metadata.entryType,
+      title: entry.evidence.title, entryType: entry.evidence.metadata.entryType, evidencePolicy,
       root: card, anchor: pillAnchor(card, entry.evidence.metadata.entryType, source)
     });
     void collectEntry(entry);
@@ -720,11 +806,12 @@
     const videoID = C.youtubeVideoIDFromURL(location.href, location.href);
     const current = videoID ? `youtube:video:${videoID}`
       : `youtube:post:${location.pathname.match(/^\/post\/([^/]+)/)?.[1] || ""}`;
-    if (current === activePage.entryID) {
+    if (current === activePage.entryID && !videoID && activePage.root?.isConnected) return;
+    if (current === activePage.entryID && videoID) {
       const root = pageVideoRoot();
       if (!root || root === activePage.root) return;
       const heading = selectorElement(root, ["h1.ytd-watch-metadata", "h1", "h2", ".title"]);
-      if (videoID && TagUI?.rebindPage?.(activePage.root, root, heading)) {
+      if (TagUI?.rebindPage?.(activePage.root, root, heading)) {
         // Preserve identity during an outage without reading new title text.
         if (heading) watchHeadings.set(heading, { videoID, title: activePage.title, child: heading.firstChild });
         activePage.root = root;
@@ -737,7 +824,9 @@
 
   function collectPage() {
     reconcilePageRoot();
-    if (!collectionEnabled) return;
+    // A direct post is also a rendered card. collectPost owns both the
+    // page verdict and its anchor, so a second pass cannot move the pill.
+    if (!collectionEnabled || location.pathname.startsWith("/post/")) return;
     const entry = watchEvidence();
     if (!entry) {
       reportDiagnostic("page-evidence-missing", lastWatchEvidenceFailure || "missing-watch-root");
@@ -746,7 +835,7 @@
     reportDiagnostic("page-evidence-ready");
     const watchRoot = pageVideoRoot();
     const source = watchRoot ? findSource(watchRoot) : null;
-    const titleElement = watchRoot ? selectorElement(watchRoot, ["h1.ytd-watch-metadata", "h1", "h2", ".title", "#content-text"]) : null;
+    const titleElement = watchRoot ? selectorElement(watchRoot, ["h1.ytd-watch-metadata", "h1", "h2", ".title"]) : null;
     // Enqueue real creator aliases first. Its asynchronous acknowledgement
     // must neither delay enforcement nor rebind a reused root after navigation.
     void collectEntry(entry);
@@ -760,7 +849,7 @@
         platform: PLATFORM,
         entryID: entry.entryID,
         creatorID: entry.sourceID,
-        title: watchTitle,
+        title: watchTitle, evidencePolicy,
         entryType: entry.evidence.metadata.entryType,
         root: watchRoot || document.documentElement,
         anchor: titleElement || source?.link || null,
@@ -894,12 +983,15 @@
         return;
       }
       collectionEnabled = nextEnabled.enabled;
+      const policy = C.imageEvidencePolicy?.(nextEnabled.evidencePolicy) ?? nextEnabled.evidencePolicy ?? {};
+      const policyChanged = JSON.stringify(policy) !== JSON.stringify(evidencePolicy);
+      evidencePolicy = policy;
       TagUI?.setAvailable?.(PLATFORM, true);
       const taggingWas = taggingEnabled;
       taggingEnabled = nextEnabled.tagging;
       // A schedule window closing takes the pills down; one opening just needs
       // the sweep below (every card is re-observed there).
-      if (collectionEnabled && taggingWas && !taggingEnabled) TagUI?.clearPlatform?.(PLATFORM);
+      if (collectionEnabled && taggingWas && (!taggingEnabled || policyChanged)) TagUI?.clearPlatform?.(PLATFORM);
       if (collectionEnabled) {
         reportDiagnostic("collection-info-enabled");
       } else {
@@ -951,7 +1043,11 @@
       if (mutation.type === "attributes") {
         if (mutation.attributeName === "hidden") {
           const page = mutation.target;
-          if (!page.matches?.(retainedPage)) continue;
+          if (!page.matches?.(retainedPage)) {
+            const card = outermostCardOf(page);
+            if (card && isPost(card)) scheduleCardProcess(card);
+            continue;
+          }
           if (page.hasAttribute("hidden")) {
             // Cancel the pending retry in this mutation turn. Waiting for
             // normal discovery can let a nearly-due recheck fire first.
@@ -1006,7 +1102,7 @@
     subtree: true,
     attributes: true,
     characterData: true,
-    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "hidden", "href", "title", "is-ad", "is-promoted", "video-id", "is-active"]
+    attributeFilter: [...SOURCE_ICON_ATTRIBUTES, "hidden", "aria-hidden", "href", "title", "is-ad", "is-promoted", "video-id", "is-active"]
   });
   if (document.documentElement) observeRenderedEvidence(document.documentElement);
   else document.addEventListener("DOMContentLoaded", () => observeRenderedEvidence(document.documentElement), { once: true });

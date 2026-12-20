@@ -34,12 +34,37 @@
       ? candidate
       : `r/${route.subreddit}`;
   }
+  const BODY_SELECTORS = [
+    '[slot="text-body"]',
+    '[data-post-click-location="text-body"]',
+    '[data-testid="post-content"]'
+  ];
   function postText(root) {
-    return core.firstText(root, [
-      '[slot="text-body"]',
-      '[data-post-click-location="text-body"]',
-      '[data-testid="post-content"]'
-    ], 16000);
+    return core.firstText(root, BODY_SELECTORS, 16000);
+  }
+  function tagInput({ presentationRoot: root, entryID, title }) {
+    const permalink = root.getAttribute?.("permalink");
+    const route = permalink && postRoute(permalink);
+    if (route && "reddit:post:" + route.postID !== entryID) return null;
+    if (root.id?.startsWith("t3_") && "reddit:post:" + root.id.slice(3) !== entryID) return null;
+    // The feed's last History fallback can be the "comments" link. Use the
+    // actual heading or post title on shreddit posts, including image posts.
+    const excluded = 'shreddit-comment, shreddit-crosspost, [slot="comment"], [hidden], [aria-hidden="true"]';
+    const own = selector => core.selectorElements(root, selector).find(element =>
+      !element.closest?.(excluded) && !element.querySelector?.('shreddit-comment, shreddit-crosspost, [slot="comment"]'));
+    if (root.matches?.("shreddit-post")) {
+      const heading = own('[slot="title"]') || own("h1, h2, h3");
+      title = core.compactText(heading?.innerText ?? heading?.textContent, 500)
+        || core.compactText(root.getAttribute("post-title"), 500);
+    }
+    // Read the original node even when its text exceeds History's 16k limit.
+    let body = "";
+    for (const selector of BODY_SELECTORS) {
+      const node = own(selector);
+      body = node?.innerText ?? node?.textContent ?? "";
+      if (body.trim()) break;
+    }
+    return { title: title || "", body };
   }
   function postTags(root) {
     return [...root?.querySelectorAll?.(
@@ -62,6 +87,7 @@
   core.start({
     platform: "reddit",
     matchesPage,
+    tagInput,
     cardSelector: "shreddit-post, article:has(shreddit-post), div.thing[data-subreddit]",
     async scan({ document, collect }) {
       const candidates = core.uniqueElements([
@@ -105,7 +131,7 @@
         });
       }
     },
-    scanPage({ document, collect }) {
+    scanPage({ document, collect, observe }) {
       const route = pageRoute(global.location);
       if (!route) return { ready: false, reason: "missing-content-id" };
       const root = core.matchingContentRoot("reddit", document, [
@@ -117,10 +143,11 @@
       const title = core.firstText(root, ['[slot="title"]', 'h1', 'h2'])
         || core.compactText(root.getAttribute?.("post-title"), 500);
       const body = postText(root);
-      if (!title && !body) return { ready: false, reason: "missing-title" };
+      const publish = title || body ? collect : observe;
+      if (!publish) return { ready: false, reason: "missing-title" };
       const composedSourceURL = sourceURL(route);
       const source = core.matchingSourceAnchor("reddit", root, composedSourceURL);
-      collect({
+      publish({
         presentationRoot: root,
         presentationAnchor: source,
         entryID: `reddit:post:${route.postID}`,
@@ -137,7 +164,7 @@
         sourceIconURL: core.sourceIconFromVerifiedSource("reddit", source, global.location.href),
         entryType: "post"
       });
-      return { ready: true };
+      return title || body ? { ready: true } : { ready: false, reason: "missing-title" };
     }
   });
 })(typeof globalThis !== "undefined" ? globalThis : this);

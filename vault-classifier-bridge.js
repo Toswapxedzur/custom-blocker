@@ -405,19 +405,29 @@
   // The adapter requests this before it reads or sends any rendered entry.
   // This makes the app-owned opt-in authoritative: absent or unavailable
   // settings mean no platform metadata leaves the page at all.
-  async function collectionInfo(platform) {
+  async function collectionInfo(platform, { recheckOnly = false } = {}) {
     try {
       const body = await hubRequest("collection-info", {});
+      if (recheckOnly && (!Array.isArray(body?.enabledPlatformIDs) || !Array.isArray(body?.taggingPlatformIDs))) {
+        return { ok: false, enabled: false };
+      }
       const enabledPlatformIDs = Array.isArray(body && body.enabledPlatformIDs)
         ? body.enabledPlatformIDs.filter((id) => typeof id === "string" && id.length > 0 && id.length <= 64)
         : [];
-      await replaceAuthorizedPlatforms(enabledPlatformIDs);
-      // Mirror the app's dev-env flag so content scripts auto-enable dev logging
-      // (no manual "debug mode" toggle needed when talking to a dev app).
-      await syncDevMode(body && body.developmentMode === true);
-      scheduleCollectionQueueFlush();
+      // A carousel can recheck consent for each queued slot. These reads
+      // must not trigger a storage rewrite or a queue flush per attachment.
+      if (!recheckOnly) {
+        await replaceAuthorizedPlatforms(enabledPlatformIDs);
+        // Mirror the app's dev-env flag so content scripts auto-enable dev logging.
+        await syncDevMode(body && body.developmentMode === true);
+        scheduleCollectionQueueFlush();
+      }
       const enabled = enabledPlatformIDs.includes(platform);
-      return { ok: true, enabled, tagging: enabled && cleanQueuePlatformIDs(body?.taggingPlatformIDs).includes(platform) };
+      const tagging = enabled && cleanQueuePlatformIDs(body?.taggingPlatformIDs).includes(platform);
+      const policy = tagging && body?.evidencePolicies?.[platform];
+      return { ok: true, enabled, tagging,
+        ...(policy && typeof policy === "object" && !Array.isArray(policy)
+          ? { evidencePolicy: C.imageEvidencePolicy(policy) } : {}) };
     } catch (error) {
       return { ok: false, enabled: false, reason: String(error && error.message || error) };
     }
@@ -438,7 +448,64 @@
   // Local-LLM rework: resolves ONE video's tags, keyed by the video's entryID +
   // evidence (the pill is now per-video). Returns pending:true when the app has
   // queued classification and the caller should re-request shortly.
-  async function videoTags(platform, entryID, creatorID, title, summary, text, entryType, newAppearance) {
+  // Keep media out of the history queue, diagnostics, storage and model URLs.
+  // Limit simultaneous decodes across all tabs, including carousel items.
+  const POLICY_UNAVAILABLE = Symbol("policy-unavailable");
+  const mediaWaiters = [];
+  let decoding = 0;
+  async function encodeAttachment(platform, item, url, limit) {
+    const queued = decoding >= 3;
+    if (queued) {
+      if (mediaWaiters.length >= 96) return null;
+      await new Promise(resolve => mediaWaiters.push(resolve));
+    } else decoding++;
+    try {
+      if (queued) {
+        const current = await collectionInfo(platform, { recheckOnly: true });
+        if (!current.ok) return POLICY_UNAVAILABLE;
+        if (!current.tagging || !C.acceptsImage(current.evidencePolicy, platform, item.entryType)) return null;
+      }
+      return await C.classificationJPEG(platform, item.entryType, url, item.entryID, limit);
+    } finally {
+      if (mediaWaiters.length) mediaWaiters.shift()();
+      else decoding--;
+    }
+  }
+
+  function frameSize(body) {
+    // Foundation escapes slashes when serializing incoming JSON again.
+    return C.nativeBodyByteLength(body) + (JSON.stringify(body).match(/\//g) || []).length;
+  }
+
+  async function prepareEvidence(platform, item, raw, info) {
+    if (!info.ok) return POLICY_UNAVAILABLE;
+    if (!info.tagging) return null;
+    const urls = Array.isArray(raw?.imageURLs)
+      ? [...new Set(raw.imageURLs.slice(0, 20).filter(u => typeof u === "string" && u.length <= 2048))] : [];
+    const only = raw?.imageOnly === true;
+    if (only && !["post", "other", "mixed"].includes(item.entryType)) return null;
+    // Only capable native versions recognize a lookup with no image as
+    // saved-only. An older version might classify the placeholder as text.
+    const fallback = current => {
+      if (!only) return item;
+      return current.evidencePolicy ? { ...item, imageOnly: true } : null;
+    };
+    if (!urls.length || !C.acceptsImage(info.evidencePolicy, platform, item.entryType)) return fallback(info);
+    if (["video", "short", "live"].includes(item.entryType)) urls.splice(1);
+    const budget = Math.floor(42000 / urls.length);
+    const images = (await Promise.all(urls.map(u => encodeAttachment(platform, item, u, budget)))).filter(Boolean);
+    if (images.includes(POLICY_UNAVAILABLE)) return POLICY_UNAVAILABLE;
+    // Check again even after conversion failure: a confirmed pause removes a
+    // pill, whereas losing the connection must retain the previous verdict.
+    const current = await collectionInfo(platform, { recheckOnly: true });
+    if (!current.ok) return POLICY_UNAVAILABLE;
+    if (!current.tagging) return null;
+    if (!images.length || !C.acceptsImage(current.evidencePolicy, platform, item.entryType)) return fallback(current);
+    const withImages = { ...item, imageJPEGs: images, ...(only ? { imageOnly: true } : {}) };
+    return frameSize({ platformID: platform, items: [withImages] }) <= 88000 ? withImages : fallback(current);
+  }
+
+  async function videoTags(platform, entryID, creatorID, title, summary, text, entryType, newAppearance, raw) {
     if (typeof entryID !== "string" || entryID.length === 0 || entryID.length > 256 || !entryID.startsWith(`${platform}:`)
       || typeof creatorID !== "string" || creatorID.length === 0 || creatorID.length > 256 || !creatorID.startsWith(`${platform}:`)
       || typeof title !== "string" || title.length === 0 || title.length > 500) {
@@ -450,13 +517,18 @@
         return { ok: true, platformID: platform, entryID, tags: [], pending: false,
           ...(info.ok ? { skipped: true } : { failureCode: "connectionIssue" }) };
       }
-      const body = await hubRequest("video-tags", {
+      const item = await prepareEvidence(platform, {
         platformID: platform, entryID, creatorID, title,
         ...(typeof entryType === "string" && /^[a-z-]{1,32}$/.test(entryType) ? { entryType } : {}),
         ...(newAppearance === true ? { newAppearance: true } : {}),
         ...(typeof summary === "string" && summary ? { summary: summary.slice(0, 4000) } : {}),
         ...(typeof text === "string" && text ? { text: text.slice(0, 4000) } : {})
-      });
+      }, raw, info);
+      if (!item || item === POLICY_UNAVAILABLE) {
+        return { ok: true, platformID: platform, entryID, tags: [], pending: false,
+          ...(item === POLICY_UNAVAILABLE ? { failureCode: "connectionIssue" } : { skipped: true }) };
+      }
+      const body = await hubRequest("video-tags", item);
       const normalized = C.normalizeVideoTagsResponse?.(body, platform, entryID);
       return normalized
         ? { ok: true, platformID: normalized.platformID, entryID: normalized.entryID, tags: normalized.tags, predicted: normalized.predicted, pending: normalized.pending, skipped: normalized.skipped, failureCode: normalized.failureCode }
@@ -474,7 +546,7 @@
       return { ok: false, items: [] };
     }
     const items = [];
-    const seen = new Set();
+    const sources = new Map();
     for (const raw of rawItems) {
       const entryID = raw && typeof raw.entryID === "string" ? raw.entryID : null;
       const creatorID = raw && typeof raw.creatorID === "string" ? raw.creatorID : null;
@@ -482,10 +554,10 @@
       if (!entryID || entryID.length === 0 || entryID.length > 256 || !entryID.startsWith(`${platform}:`)
         || !creatorID || creatorID.length === 0 || creatorID.length > 256 || !creatorID.startsWith(`${platform}:`)
         || !title || title.length === 0 || title.length > 500
-        || seen.has(entryID)) {
+        || sources.has(entryID)) {
         continue;
       }
-      seen.add(entryID);
+      sources.set(entryID, raw);
       const item = { entryID, creatorID, title };
       if (typeof raw.entryType === "string" && /^[a-z-]{1,32}$/.test(raw.entryType)) item.entryType = raw.entryType;
       if (raw.newAppearance === true) item.newAppearance = true;
@@ -503,10 +575,42 @@
         const status = info.ok ? { skipped: true } : { failureCode: "connectionIssue" };
         return { ok: true, platformID: platform, items: items.map(({ entryID }) => ({ entryID, tags: [], ...status })) };
       }
-      const body = await hubRequest("video-tags-batch", { platformID: platform, items });
-      const expected = new Set(items.map((item) => item.entryID));
-      const results = C.normalizeVideoTagsBatchResponse?.(body, platform, expected);
-      if (!results) return { ok: false, items: [] };
+      const results = new Map();
+      const send = async group => {
+        const body = await hubRequest("video-tags-batch", { platformID: platform, items: group });
+        const expected = new Set(group.map(item => item.entryID));
+        const replies = C.normalizeVideoTagsBatchResponse?.(body, platform, expected);
+        if (!replies) throw new Error("Invalid batch reply");
+        for (const [id, value] of replies) results.set(id, value);
+      };
+      let group = [];
+      let bytes = 128;
+      for (const item of items) {
+        const raw = sources.get(item.entryID);
+        // A preceding carousel can take several seconds. Authorize each later
+        // download afresh and send its pixels immediately after the final check.
+        const current = item !== items[0] && Array.isArray(raw.imageURLs) && raw.imageURLs.length
+          ? await collectionInfo(platform, { recheckOnly: true }) : info;
+        const prepared = await prepareEvidence(platform, item, raw, current);
+        if (!prepared || prepared === POLICY_UNAVAILABLE) {
+          results.set(item.entryID, { tags: [], ...(prepared === POLICY_UNAVAILABLE
+            ? { failureCode: "connectionIssue" } : { skipped: true }) });
+          continue;
+        }
+        if (prepared.imageJPEGs) {
+          await send([prepared]);
+          continue;
+        }
+        const size = frameSize(prepared) + 1;
+        if (group.length && bytes + size > 88000) {
+          await send(group);
+          group = [];
+          bytes = 128;
+        }
+        group.push(prepared);
+        bytes += size;
+      }
+      if (group.length) await send(group);
       return {
         ok: true,
         platformID: platform,
@@ -655,7 +759,7 @@
       || entryID.length > 256) {
       return false;
     }
-    videoTags(platform, entryID, creatorID, typeof message.title === "string" ? message.title : "", message.summary, message.text, message.entryType, message.newAppearance)
+    videoTags(platform, entryID, creatorID, typeof message.title === "string" ? message.title : "", message.summary, message.text, message.entryType, message.newAppearance, message)
       .then(sendResponse)
       .catch(() => sendResponse({ ok: false, tags: [], pending: false }));
     return true;

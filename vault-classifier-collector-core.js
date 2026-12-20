@@ -297,6 +297,7 @@
     // Tagging can be off while collection stays on (tagging schedule / pause):
     // cards are still collected for History but never sent for tags.
     let taggingEnabled = false;
+    let evidencePolicy = null;
     let scanTimer = null;
     let scanRunning = false, scanAll = false;
     const scanRoots = new Set();
@@ -356,37 +357,49 @@
       return true;
     }
 
+    // Tagging uses the current group's excerpt and media policy. Never put
+    // its transient inputs into History or use History's short-title fallbacks
+    // (e.g. a timestamp on X) as a post caption.
+    function observeTag(raw, evidence) {
+      if (!collectionEnabled || !taggingEnabled || !evidencePolicy || !raw?.presentationRoot || !PILL_PLATFORMS.has(platform)) return;
+      const entryID = evidence?.entryID || compactText(raw.entryID, 256);
+      if (!entryID?.startsWith(platform + ":")) return;
+      if (!evidence && !canonicalContentURL(platform, raw.entryURL, global.location.href)) return;
+      const input = config.tagInput?.(raw, evidencePolicy);
+      if (input === null) return;
+      let title = input?.title ?? evidence?.evidence?.title ?? compactText(raw.title, 500) ?? "";
+      let text;
+      if (input) {
+        const content = input.caption ?? input.body;
+        const excerpt = TagUI?.postExcerpt?.(content, evidencePolicy.postWordLimit) ?? compactText(content, 500) ?? "";
+        if (input.caption !== undefined || !title) {
+          title = excerpt.slice(0, 500).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+        }
+        if (excerpt && excerpt !== title) text = excerpt;
+      }
+      let creatorID = evidence?.sourceID || raw.sourceID || raw.creatorID;
+      if (!creatorID && raw.sourceKind) {
+        const identity = raw.sourceIdentity || sourceIdentity(platform, raw.sourceURL, raw.entryURL);
+        if (identity) creatorID = platform + ":" + raw.sourceKind + ":" + identity;
+      }
+      TagUI?.observe?.({
+        platform, entryID, creatorID, title, ...(text ? { text } : {}),
+        entryType: input?.entryType || raw.entryType,
+        evidencePolicy, root: raw.presentationRoot,
+        anchor: raw.presentationAnchor || null,
+        kind: raw.surface === "page" ? "page" : "card"
+      });
+    }
+
     function deliver(raw) {
       if (!collectionEnabled) return;
       const evidence = makeCollectedEntry({ ...raw, platform, baseURL: global.location.href });
+      // An image-only post can be eligible for tagging without providing
+      // any text for collection. Reobserve even if History de-duplicates it.
+      observeTag(raw, evidence);
       if (!evidence) {
-        // An identified card can wait for its remaining evidence with one
-        // placeholder. Classification is deferred by TagUI until title readiness.
-        if (taggingEnabled && raw?.presentationRoot && PILL_PLATFORMS.has(platform)
-          && typeof raw.entryID === "string" && raw.entryID.startsWith(platform + ":")) {
-          TagUI?.observe?.({ platform, entryID: raw.entryID, creatorID: raw.sourceID,
-            title: compactText(raw.title, 500), root: raw.presentationRoot,
-            anchor: raw.presentationAnchor || null, kind: raw.surface === "page" ? "page" : "card" });
-        }
         reportSourceIconDebug("source-missing");
         return;
-      }
-      if (raw.presentationRoot && PILL_PLATFORMS.has(platform)) {
-        // Per-video pill: keyed by the video's entryID, with its title as the
-        // evidence the on-device model classifies. The creatorID rides along only
-        // so the app can weigh the derived creator prior.
-        // A page-surface entry is the page's OWN content: the extension's tag
-        // filter decides an in-place player blackout for it (content.js
-        // cbEvaluateTagPage) rather than a feed-card verdict.
-        if (taggingEnabled) TagUI?.observe?.({
-          platform,
-          entryID: evidence.entryID,
-          creatorID: evidence.sourceID,
-          title: evidence.evidence?.title || "",
-          root: raw.presentationRoot,
-          anchor: raw.presentationAnchor || null,
-          kind: evidence.surface === "page" ? "page" : "card"
-        });
       }
       const hasSourceIcon = Boolean(evidence.evidence?.metadata?.sourceIconURL);
       if (!hasSourceIcon) reportSourceIconDebug(raw.sourceIconURL ? "source-untrusted" : "image-missing");
@@ -416,27 +429,6 @@
       }
     }
 
-    // Pill-only: a card with content but no verifiable source (e.g. a Bilibili
-    // search card whose uploader is plain text). Nothing is collected — there
-    // is no source to key it under — but the title is still tagged, keyed per
-    // entry (owner 2026-09-19: "we can tag anything"), like a creator-less
-    // YouTube Short.
-    function observeOnly(raw) {
-      if (!collectionEnabled || !taggingEnabled || !raw?.presentationRoot || !PILL_PLATFORMS.has(platform)) return;
-      const entryID = compactText(raw.entryID, 256);
-      const title = compactText(raw.title, 500);
-      if (!entryID || !entryID.startsWith(`${platform}:`) || !title) return;
-      TagUI?.observe?.({
-        platform,
-        entryID,
-        creatorID: compactText(raw.creatorID, 256) || `${platform}:collab:${entryID.slice(platform.length + 1)}`,
-        title,
-        root: raw.presentationRoot,
-        anchor: raw.presentationAnchor || null,
-        kind: "card"
-      });
-    }
-
     function scheduleScan(delay = 250, roots = null) {
       if (!collectionEnabled) return;
       if (!roots) { scanAll = true; scanRoots.clear(); }
@@ -451,7 +443,7 @@
             scanAll = false; scanRoots.clear();
             for (const document of roots) {
               if (document !== global.document && !document.isConnected) continue;
-              try { await config.scan({ document, collect: deliver, observe: observeOnly, core: api }); } catch (_) {}
+              try { await config.scan({ document, collect: deliver, observe: observeTag, core: api }); } catch (_) {}
               await new Promise(resolve => setTimeout(resolve, 0));
             }
           }
@@ -464,7 +456,7 @@
       pageTimer = setTimeout(() => {
         pageTimer = null;
         try {
-          const result = config.scanPage({ document: global.document, collect: deliver, core: api }) || {};
+          const result = config.scanPage({ document: global.document, collect: deliver, observe: observeTag, core: api }) || {};
           if (result.ready) reportDiagnostic("page-evidence-ready");
           else reportDiagnostic("page-evidence-missing", result.reason || "missing-content-root");
         } catch (_) {
@@ -480,9 +472,15 @@
         chrome.runtime.sendMessage({ type: "vault-classifier-collection-info", platform }, (response) => {
           if (epoch !== collectionEpoch) return;
           if (chrome.runtime.lastError || !response?.ok) {
+            evidencePolicy = null;
+            TagUI?.setAvailable?.(platform, false);
             reportDiagnostic("collection-info-failed", "runtime-last-error");
             return;
           }
+          const policy = C.imageEvidencePolicy?.(response.evidencePolicy) ?? response.evidencePolicy ?? {};
+          const policyChanged = JSON.stringify(evidencePolicy) !== JSON.stringify(policy);
+          evidencePolicy = policy;
+          TagUI?.setAvailable?.(platform, true);
           const collectionWas = collectionEnabled;
           collectionEnabled = Boolean(response?.ok === true && response.enabled === true);
           const taggingWas = taggingEnabled;
@@ -490,10 +488,10 @@
           // Every scan observes the cards on screen (before the collection
           // de-dupe), so a schedule window opening just needs the rescan below;
           // one closing must take the pills down.
-          if (taggingWas && !taggingEnabled) TagUI?.clearPlatform?.(platform);
+          if (taggingWas && (!taggingEnabled || policyChanged)) TagUI?.clearPlatform?.(platform);
           if (collectionEnabled) {
             reportDiagnostic("collection-info-enabled");
-            if (!collectionWas || taggingWas !== taggingEnabled) scheduleScan();
+            if (!collectionWas || taggingWas !== taggingEnabled || (taggingEnabled && policyChanged)) scheduleScan();
             schedulePageCheck();
           } else {
             TagUI?.clearPlatform?.(platform);
@@ -502,6 +500,8 @@
           }
         });
       } catch (_) {
+        evidencePolicy = null;
+        TagUI?.setAvailable?.(platform, false);
         reportDiagnostic("collection-info-failed", "bridge-unavailable");
       }
     }
