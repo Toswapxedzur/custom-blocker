@@ -971,6 +971,23 @@ function matchesProfileGroup(group, pageContext) {
 //             (handled by background.js gating the selector emission).
 // ────────────────────────────────────────────────────────────────────────
 
+// A Home collection link may point at the first video. A list parameter
+// alone is also common on ordinary watch links and does not imply a collection.
+const YOUTUBE_HOME_PLAYLISTS = "__cb_youtube_home_playlists__";
+const YOUTUBE_PLAYLIST_RENDERERS = "ytd-playlist-renderer,ytd-grid-playlist-renderer,ytd-radio-renderer";
+function isYouTubeHomePlaylist(card) {
+  if (typeof location === "undefined" || !/(^|\.)youtube\.com$/i.test(location.hostname)) return false;
+  // YouTube keeps inactive pages mounted during navigation. A retained Home
+  // collection must not suddenly submit the first video under the list title.
+  const browse = card.closest?.("ytd-browse[page-subtype]");
+  if (browse ? browse.getAttribute("page-subtype") !== "home" : location.pathname !== "/") return false;
+  if (card.closest?.("ytd-playlist-panel-renderer,ytd-playlist-video-list-renderer")) return false;
+  if (card.matches?.(YOUTUBE_PLAYLIST_RENDERERS)) return true;
+  if (!card.matches?.("ytd-rich-item-renderer,yt-lockup-view-model,ytd-rich-grid-media,ytd-video-renderer,ytd-grid-video-renderer")) return false;
+  return Boolean(card.querySelector(YOUTUBE_PLAYLIST_RENDERERS + ",yt-collection-thumbnail-view-model,ytd-playlist-thumbnail,"
+    + 'a#thumbnail[href*="/playlist?"],h3 a[href*="/playlist?"],a.ytLockupViewModelContentImage[href*="/playlist?"]'));
+}
+
 const SURFACE_FEED_CARDS_DIRECTIVE_PREFIX = "__cb_surface_feed_cards__:";
 
 function getSurfaceFeedCardsDirective(groupType) {
@@ -1116,6 +1133,9 @@ const PLATFORM_PROFILES = {
         "ytd-grid-video-renderer",
         "ytd-compact-video-renderer",
         "ytd-playlist-video-renderer",
+        "ytd-playlist-panel-video-renderer",
+        "ytd-child-video-renderer",
+        "ytd-channel-video-player-renderer",
         "ytd-reel-item-renderer",
         "ytd-rich-grid-media",
         "yt-lockup-view-model",
@@ -1165,6 +1185,11 @@ const PLATFORM_PROFILES = {
           "yt-shorts-lockup-view-model",
           "yt-lockup-view-model:has(a[href^=\"/shorts/\"])"
         ]
+      },
+      {
+        id: "home-playlists",
+        labelKey: "surfaceHide.youtube.homePlaylists",
+        selectors: [YOUTUBE_HOME_PLAYLISTS]
       },
       {
         id: "home-feed-ads",

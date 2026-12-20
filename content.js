@@ -599,6 +599,16 @@ function cbFindMediaAll(card) {
   // boundary. Never cover the whole card or its correction controls.
   if (profile === CONTENT_BLOCK_PROFILES.youtube) {
     const contract = globalThis.VaultClassifierExtensionContract;
+    // Featured videos have an inline player. Compact preview rows have
+    // only a title link. Their correction controls sit outside the cover.
+    if (card.matches?.("ytd-channel-video-player-renderer")) {
+      const player = card.querySelector("#player-container");
+      if (player) nodes.push(player);
+    }
+    if (card.matches?.("ytd-child-video-renderer")) {
+      const title = card.querySelector("a#title[href]");
+      if (title) nodes.push(title);
+    }
     for (const link of card.querySelectorAll('a[href]')) {
       if (!link.matches("a.ytLockupViewModelContentImage, a#thumbnail, a.ytd-thumbnail")
           && !link.querySelector("img, picture, video")) continue;
@@ -631,7 +641,7 @@ function cbYouTubeNavigationBlocked(link, videoID) {
   if (!card) return null;
   let parent;
   while ((parent = card.parentElement?.closest(selector))) card = parent;
-  if (isPostCard(card)) return null;
+  if (isPostCard(card) || isYouTubeHomePlaylist(card)) return null;
   const ui = window.VaultClassifierTagUI;
   if (!ui) return null;
   const opinions = new Map(cbVerdictLedger.get(card));
@@ -840,6 +850,11 @@ function cbResolveCardVerdict(card, entry = cbVerdictLedger.get(card)) {
 
 function cbApplyCard(card) {
   const verdict = cbResolveCardVerdict(card);
+  if (verdict !== "show" && card.localName === "ytd-channel-video-player-renderer") {
+    for (const video of card.querySelectorAll("#player-container video")) {
+      if (!video.paused) video.pause();
+    }
+  }
   if (verdict === "hide") {
     undimElement(card);
     hideElement(card);
@@ -968,6 +983,9 @@ let cbTagPageContext = null;
 // current playback may finish under the exact rules that allowed it to start.
 // Keep this independent of the title root: YouTube can replace it mid-view.
 let cbYoutubeViewing = null;
+// A channel trailer is a feed card with its own inline playback. Never
+// transfer an exception between a trailer and a watch page or a new visit.
+let cbFeaturedViews = new WeakMap();
 function cbYoutubeVideo(root) {
   for (const player of cbFindPagePlayers(root)) {
     if (player.closest?.("[hidden], [aria-hidden=true], ytd-reel-video-renderer:not([is-active])")) continue;
@@ -979,13 +997,20 @@ function cbYoutubeVideo(root) {
 }
 
 function cbYoutubeLateFilters(root, meta) {
+  const featured = root?.localName === "ytd-channel-video-player-renderer";
   if (meta.platform !== "youtube" || !meta.entryID?.startsWith("youtube:video:")
-      || typeof document === "undefined" || !cbTagPageEntryMatchesLocation(meta.entryID, location)) return null;
-  const active = new Set(latestFeedFilters.filter(f => f?.tagFilter && f.pageEffect === "block"
+      || typeof document === "undefined" || (!featured && !cbTagPageEntryMatchesLocation(meta.entryID, location))) return null;
+  const active = new Set(latestFeedFilters.filter(f => f?.tagFilter && (featured || f.pageEffect === "block")
     && f.enforce !== false && !f.tagCoverUntilTagged && (!f.site || f.site === "youtube")).map(f => JSON.stringify(f)));
-  let view = cbYoutubeViewing;
-  if (view?.entryID !== meta.entryID) {
-    view = cbYoutubeViewing = { entryID: meta.entryID, decided: false, pending: false, eligible: active, started: false };
+  const player = featured ? root.querySelector("#player-container video") : null;
+  let view = featured ? cbFeaturedViews.get(root) : cbYoutubeViewing;
+  // The first player often hydrates after its title. Binding that player
+  // preserves the pending lookup. Replacing an existing one starts a new view.
+  if (featured && view && !view.player) view.player = player;
+  if (view?.entryID !== meta.entryID || (featured && view.player !== player)) {
+    view = { entryID: meta.entryID, decided: false, pending: false, eligible: active, started: false, player };
+    if (featured) cbFeaturedViews.set(root, view);
+    else cbYoutubeViewing = view;
   }
   // A timer expiring or a different rule becoming active is a new decision.
   for (const key of view.eligible) if (!active.has(key)) view.eligible.delete(key);
@@ -994,11 +1019,31 @@ function cbYoutubeLateFilters(root, meta) {
   // videos. Only an actually outstanding classification grants a late result.
   if (!view.decided && !meta.lookup && !meta.settled) view.pending = true;
   if (view.pending) {
-    const video = cbYoutubeVideo(root);
+    const video = featured ? player : cbYoutubeVideo(root);
     if (video && !video.paused && !video.ended && video.readyState >= 2) view.started = true;
   }
   if (meta.settled) { view.pending = false; view.decided = true; }
   return view.started ? view.eligible : null;
+}
+
+function cbFeaturedPlayback(event) {
+  const video = event.target;
+  if (video?.localName !== "video") return;
+  const card = video.closest("ytd-channel-video-player-renderer");
+  if (!card || !video.closest("#player-container")) return;
+  if (event.type !== "ended" && cbResolveCardVerdict(card) !== "show") {
+    video.pause();
+    return;
+  }
+  const view = cbFeaturedViews.get(card);
+  if (!view || !event.isTrusted) return;
+  if (!view.player) view.player = video;
+  if (view.player !== video) return;
+  if (event.type === "playing" && view.pending) view.started = true;
+  if (event.type === "ended") {
+    view.eligible.clear();
+    scheduleApplyFeedFilters([card]);
+  }
 }
 
 function cbYoutubePlayback(event) {
@@ -1015,10 +1060,13 @@ function cbYoutubePlayback(event) {
 
 if (typeof document !== "undefined" && typeof location !== "undefined"
     && /(^|\.)youtube\.com$/i.test(location.hostname)) {
+  for (const type of ["play", "playing", "ended"]) document.addEventListener(type, cbFeaturedPlayback, true);
   document.addEventListener("playing", cbYoutubePlayback, true);
   document.addEventListener("ended", cbYoutubePlayback, true);
-  window.addEventListener("pagehide", () => { cbYoutubeViewing = null; });
+  window.addEventListener("pagehide", () => { cbYoutubeViewing = null; cbFeaturedViews = new WeakMap(); });
   window.addEventListener("yt-navigate-finish", () => {
+    cbFeaturedViews = new WeakMap();
+    if (latestSurfaceHides.length || latestFeedFilters.length) scheduleApplyFeedFilters();
     if (cbYoutubeViewing && !cbTagPageEntryMatchesLocation(cbYoutubeViewing.entryID, location)) cbYoutubeViewing = null;
   });
 }
@@ -1065,7 +1113,11 @@ function cbPageCoversUntilTagged(platform) {
 // Tags changed for something on this page (resolved, pushed, or corrected):
 // re-run the tag filters now rather than waiting for a DOM mutation — the pill
 // may render inside a shadow root the feed observer cannot see.
-function cbReapplyTagFilters(card) {
+function cbReapplyTagFilters(card, meta) {
+  if (card?.localName === "ytd-channel-video-player-renderer") {
+    if (meta) cbYoutubeLateFilters(card, meta);
+    else cbFeaturedViews.delete(card);
+  }
   cbScheduleRuleItems(card ? [card] : null);
   if (latestFeedFilters.length > 0) scheduleApplyFeedFilters(card ? [card] : null);
   if (cbTagPageContext) cbEvaluateTagPage(cbTagPageContext.root, cbTagPageContext);
@@ -1178,7 +1230,10 @@ async function applyFeedFilters(roots = null) {
     ? latestFeedFilters.filter((filter) => filter?.site === currentSite)
     : [];
 
-  if (currentSite === "youtube" && activeFilters.some(filter => filter.tagFilter)) cbInstallClickInterceptor();
+  if (currentSite === "youtube") {
+    if (activeFilters.some(filter => filter.tagFilter)) cbInstallClickInterceptor();
+    else cbFeaturedViews = new WeakMap();
+  }
 
   // Candidates = live feed cards plus anything we previously hid, so cards stop
   // being hidden when their filter is removed even if they aren't re-listed.
@@ -1202,7 +1257,21 @@ async function applyFeedFilters(roots = null) {
     if (activeFilters.length > 0) {
       const cardData = getFeedCardData(card);
       if (cardData) {
+        const playlist = currentSite === "youtube" && isYouTubeHomePlaylist(card);
+        const view = card.localName === "ytd-channel-video-player-renderer" && cbFeaturedViews.get(card);
+        if (view) {
+          const current = globalThis.VaultClassifierExtensionContract?.youtubeCardVideo(card, location.href);
+          if (view.entryID !== "youtube:video:" + current?.id
+              || (view.player && view.player !== card.querySelector("#player-container video"))) {
+            view.eligible.clear();
+          }
+          for (const key of view.eligible) {
+            if (!activeFilters.some(f => JSON.stringify(f) === key)) view.eligible.delete(key);
+          }
+        }
         for (const filter of activeFilters) {
+          if (playlist && filter.tagFilter) continue;
+          if (view?.started && view.eligible.has(JSON.stringify(filter))) continue;
           // Cover-until-tagged (opt-in): a taggable card whose tags have not
           // settled yet is blacked out (dim) rather than left visible, so nothing
           // flashes before it can be judged. When the tags settle a later pass
@@ -1304,6 +1373,7 @@ function applySessionFilters(order, filters, surfaceHides) {
 
 function reconcilePageMutations() {
   if (latestFeedFilters.length === 0 && latestSurfaceHides.length === 0) {
+    cbFeaturedViews = new WeakMap();
     stopFeedObserver();
     // Only drop platform verdicts; a custom rule may still be hiding cards
     // through the shared cascade and runs on its own observer.
@@ -1322,6 +1392,15 @@ function applySurfaceHides() {
   // a `:has()` variant an older engine rejects) can't throw away every other
   // hide — previously a single bad selector left ALL widgets visible.
   for (const selector of latestSurfaceHides) {
+    if (selector === YOUTUBE_HOME_PLAYLISTS) {
+      if (location.pathname !== "/" || getCurrentFeedSite() !== "youtube") continue;
+      const cards = getFeedCardElements("youtube");
+      for (const card of cards) if (isYouTubeHomePlaylist(card)) hideSurfaceElement(card);
+      for (const item of document.querySelectorAll(YOUTUBE_PLAYLIST_RENDERERS)) {
+        if (!item.closest('[data-cb-surface-hidden="1"]') && isYouTubeHomePlaylist(item)) hideSurfaceElement(item);
+      }
+      continue;
+    }
     const surfaceCardSite = parseSurfaceFeedCardsDirective(selector);
     if (surfaceCardSite) {
       for (const card of getFeedCardElements(surfaceCardSite)) hideSurfaceElement(card);
@@ -1363,7 +1442,9 @@ function ensureFeedObserver() {
   feedObserver = new MutationObserver(records => { const roots = changedFeedRoots(records); if (roots.length) scheduleApplyFeedFilters(roots); });
   const root = document.body || document.documentElement;
   if (!root) return;
-  feedObserver.observe(root, { childList: true, subtree: true });
+  const watchLinks = getCurrentFeedSite() === "youtube";
+  feedObserver.observe(root, { childList: true, subtree: true,
+    ...(watchLinks ? { attributes: true, attributeFilter: ["href"] } : {}) });
 }
 
 function stopFeedObserver() {

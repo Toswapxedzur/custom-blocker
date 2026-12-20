@@ -163,6 +163,7 @@
   "surfaceHide.genericAdWarning": "Attention : masquer les publicités peut enfreindre les Conditions d’utilisation de cette plateforme et entraîner la suspension ou le bannissement de votre compte. Activez cette option à vos risques et périls.\n\nMasquer les publicités quand même ?",
   "surfaceHide.scopeEntry": " (uniquement sur le contenu ciblé)",
   "surfaceHide.youtube.shorts": "Masquer le bouton et les sections Shorts",
+  "surfaceHide.youtube.homePlaylists": "Masquer les playlists sur l’accueil",
   "surfaceHide.youtube.homeAds": "Masquer les annonces du flux d'accueil",
   "surfaceHide.adWarning": "Attention : masquer des publicités peut enfreindre les conditions d'utilisation de cette plateforme et entraîner la suspension ou le bannissement de votre compte. Activez-le à vos propres risques.\n\nActiver \"Masquer les annonces du flux d'accueil\" quand même ?",
   "surfaceHide.youtube.comments": "Masquer la section des commentaires",
