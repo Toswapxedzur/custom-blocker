@@ -11,7 +11,7 @@ function section(start, end) {
 }
 const scripts = [
   read("platform-profiles"), read("content-items"), read("vault-classifier-contract"),
-  "let latestFeedFilters = filters; const cbScheduleRuleItems = () => {}, scheduleApplyFeedFilters = () => {};",
+  "let latestFeedFilters = filters, latestSurfaceHides = []; const cbScheduleRuleItems = () => {}, scheduleApplyFeedFilters = () => {};",
   section("function getFeedCardTags(", "function getFeedCardData("),
   section("function matchesTagFilter(", "function restoreHiddenFeedCards("),
   section("function cbEnsureRelative(", "function dimElement("),

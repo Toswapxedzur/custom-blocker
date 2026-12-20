@@ -15,14 +15,22 @@ const scripts = [
   read("platform-profiles"), read("content-items"), read("vault-classifier-contract"),
   section("function normalizeHostname(", "// Entity/mode"),
   section("let feedObserver =", "function isExtensionContextValid"),
-  "let exitAttempted=false, cbDebugMode=false; function applySurfaceHides(){} function __cb_maybeReplenishFeed(){} function cbScheduleRuleItems(){}",
+  "let exitAttempted=false, cbDebugMode=false; function __cb_maybeReplenishFeed(){} function cbScheduleRuleItems(){}",
   section("function extractCreatorFromHref(", "function applySessionFilters("),
-  section("function ensureFeedObserver(", "function stopFeedObserver("),
+  section("function applySurfaceHides(", "function collectYouTubeCreatorIdentifiers("),
+  "window.featureEvent = cbFeaturedPlayback; window.featureState = cbYoutubeLateFilters;",
+  "window.hideHome = on => { latestSurfaceHides = getSurfaceHideSelectors('youtube', on ? ['home-playlists'] : [], 'app'); applySurfaceHides(); };",
   "window.filters = async filters => { latestFeedFilters = filters; await applyFeedFilters(); ensureFeedObserver(); };",
   read("vault-classifier-tag-ui"), read("vault-classifier-youtube")
 ].join("\n");
 
 async function exercise(w) {
+  const shadow = new WeakMap(), attach = w.Element.prototype.attachShadow;
+  w.Element.prototype.attachShadow = function (options) {
+    const result = attach.call(this, options);
+    shadow.set(this, result);
+    return result;
+  };
   const doc = w.document, requests = [], history = [], errors = [];
   const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
   async function until(test, message, timeout = 4000) {
@@ -74,7 +82,8 @@ async function exercise(w) {
     doc.removeEventListener(type, handle);
     return !reached && e.defaultPrevented;
   }
-  new w.Function("location", scripts)(new w.URL("https://www.youtube.com/"));
+  const location = new w.URL("https://www.youtube.com/");
+  new w.Function("location", scripts)(location);
   const filter = {site:"youtube", id:"g␟line", tagFilter:{mode:"include", tags:[{name:"Games"}]}, effectVerdict:"dim"};
   await w.filters([filter]);
   await until(() => cards.every((item, i) => i === 7 ||
@@ -167,6 +176,109 @@ async function exercise(w) {
   await w.filters([{...filter, enforce:false}]);
   assert(!stopped(target.title));
   assert(!doc.querySelector(".cb-block-panel"));
+  const hosts = el => el.querySelectorAll('span[style*="margin-inline-start: 6px"]');
+  function fixture(kind, html) {
+    const card = doc.createElement(kind);
+    card.innerHTML = html;
+    doc.body.append(card);
+    return card;
+  }
+  const collection = fixture("ytd-rich-item-renderer",
+    `<yt-lockup-view-model><yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
+     <h3><a href="${watch(51)}&list=PL1">Playlist</a></h3></yt-lockup-view-model>`);
+  const video = fixture("ytd-rich-item-renderer",
+    `<h3><a href="${watch(52)}&list=PL1">Actual video</a></h3>`);
+  await w.filters([{...filter, tagCoverUntilTagged:true}]);
+  await until(() => hosts(video).length === 1 && stopped(video.querySelector("a")), "individual video with list");
+  assert.equal(hosts(collection).length, 0);
+  assert(!collection.dataset.cbContentBlocked && !stopped(collection.querySelector("a")));
+  assert(!requests.concat(history).some(r => r.entryID === key(51)));
+  w.hideHome(true);
+  assert.equal(collection.style.display, "none");
+  assert.equal(video.style.display, "");
+  w.hideHome(false);
+  assert.equal(collection.style.display, "");
+  location.pathname = "/feed/subscriptions";
+  w.hideHome(true);
+  assert.equal(collection.style.display, "");
+  w.dispatchEvent(new w.Event("yt-navigate-finish"));
+  await until(() => hosts(collection).length === 1, "Home rule leaked to subscriptions");
+  location.pathname = "/";
+  w.dispatchEvent(new w.Event("yt-navigate-finish"));
+  await until(() => !hosts(collection).length && !collection.dataset.cbContentBlocked, "reused Home collection");
+  w.hideHome(false);
+
+  const queue = fixture("ytd-playlist-panel-video-renderer",
+    `<a id="wc-endpoint" href="${watch(53)}&list=PL2"><ytd-thumbnail></ytd-thumbnail>
+     <div id="meta"><h4><span id="video-title">Queue item</span></h4></div></a>`);
+  const child = fixture("ytd-child-video-renderer",
+    `<a id="title" href="${watch(54)}"><span id="video-title">Preview</span></a>`);
+  const feature = fixture("ytd-channel-video-player-renderer",
+    `<div id="player-container"><video></video></div><div id="metadata-container">
+     <div id="title"><a href="${watch(55)}">Featured</a></div></div>`);
+  const short = fixture("ytm-shorts-lockup-view-model-v2",
+    `<h3><a href="/shorts/${id(56)}">Line clamped</a></h3>`);
+  const post = fixture("ytd-post-renderer",
+    '<a href="/post/UgkxPost123"></a><ytd-expander hidden><div id="content-text">Hidden</div></ytd-expander><div id="home-content-text">Visible</div>');
+  const thread = fixture("ytd-backstage-post-thread-renderer",
+    '<a href="/post/UgkxPost456"></a><ytd-expander><div id="content-text">Collapsed</div></ytd-expander>');
+  await until(() => [queue, child, feature, short, post, thread].every(c => hosts(c).length === 1), "new card types");
+  await until(() => [53,54,55,56].every(n => requests.some(x => x.entryID === key(n))), "lookups");
+  for (const c of [queue, child, feature]) {
+    assert.equal(c.querySelectorAll(".cb-block-panel").length, 1);
+    for (const type of ["pointerdown","mousedown","click","auxclick"]) assert(stopped(c.querySelector("a"),type));
+    assert(!hosts(c)[0].closest(".cb-block-panel"));
+  }
+  assert.equal(hosts(queue)[0].parentElement.id, "meta");
+  assert(!hosts(child)[0].closest("a"));
+  assert(!hosts(short)[0].closest("h3"));
+  assert(!hosts(thread)[0].closest("ytd-expander"));
+  assert.equal(hosts(post)[0].previousElementSibling.id, "home-content-text");
+  let activations = 0;
+  queue.addEventListener("keydown", () => activations++);
+  const enter = new w.KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});
+  hosts(queue)[0].dispatchEvent(enter);
+  assert.equal(activations, 0);
+  assert(!enter.defaultPrevented);
+  const chip = shadow.get(hosts(queue)[0]).querySelector(".chip");
+  for (const event of ["click", "auxclick"]) assert(stopped(chip, event), "click through queue pill");
+  const trailer = feature.querySelector("video");
+  let pauses = 0;
+  trailer.pause = () => { pauses++; };
+  trailer.dispatchEvent(new w.Event("playing"));
+  assert.equal(pauses, 1, "blocked trailer audio");
+  await w.filters([]);
+  trailer.dispatchEvent(new w.Event("playing"));
+  assert.equal(pauses, 1, "released trailer");
+  Object.defineProperty(trailer, "paused", {get: () => false});
+  Object.defineProperty(trailer, "readyState", {get: () => 3});
+  await w.filters([filter]);
+  assert(pauses > 1, "reactivated rule pauses current media");
+  const update = {platform:"youtube", entryID:key(55)};
+  w.dispatchEvent(new w.Event("yt-navigate-finish"));
+  const container = trailer.parentNode;
+  trailer.remove();
+  w.featureState(feature, {...update, settled:false});
+  container.append(trailer);
+  w.featureEvent({type:"playing", target:trailer, isTrusted:true});
+  w.featureState(feature, {...update, settled:true});
+  await w.filters([filter]);
+  assert(!feature.querySelector(".cb-block-panel"), "late answer interrupted playback");
+  await w.filters([]);
+  await w.filters([filter]);
+  assert(feature.querySelector(".cb-block-panel"), "re-enabled rule inherited earlier exemption");
+  w.dispatchEvent(new w.Event("yt-navigate-finish"));
+  w.featureState(feature, {...update, settled:false});
+  w.featureState(feature, {...update, settled:true});
+  await w.filters([filter]);
+  assert(!feature.querySelector(".cb-block-panel"));
+  w.featureEvent({type:"ended", target:trailer, isTrusted:true});
+  await until(() => feature.querySelector(".cb-block-panel"), "late match ignored on replay");
+  await w.filters([]);
+  for (const c of [queue, child, feature]) {
+    assert(!c.querySelector(".cb-block-panel"));
+    assert(!stopped(c.querySelector("a")));
+  }
   assert.deepEqual(errors, []);
   console.log("PASS YouTube card URLs, media fallback, synchronous clicks, title reuse and policy changes");
 }

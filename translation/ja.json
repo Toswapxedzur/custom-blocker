@@ -163,6 +163,7 @@
   "surfaceHide.genericAdWarning": "注意: 広告を非表示にすると、このプラットフォームの利用規約に違反し、アカウントが停止または利用禁止になるおそれがあります。自己責任で有効にしてください。\n\nそれでも広告の非表示を有効にしますか？",
   "surfaceHide.scopeEntry": " (対象コンテンツのみ)",
   "surfaceHide.youtube.shorts": "ShortsボタンとShortsセクションを非表示",
+  "surfaceHide.youtube.homePlaylists": "ホームの再生リストを非表示にする",
   "surfaceHide.youtube.homeAds": "ホームフィード広告を非表示にする",
   "surfaceHide.adWarning": "注意: 広告を非表示にすると、このプラットフォームの利用規約に違反する可能性があり、アカウントが一時停止または禁止される可能性があります。これは自己責任でオンにしてください。\n\nとにかく「ホームフィード広告を非表示にする」を有効にしますか?",
   "surfaceHide.youtube.comments": "コメントセクションを非表示にする",

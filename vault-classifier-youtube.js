@@ -390,12 +390,30 @@
     return source.id ? source : (pageChannelSource() || source);
   }
 
+  function cardHeading(card, type) {
+    if (type === "post") return selectorElement(card, ["#home-content-text", "#content-text", "#content #content-text"]);
+    if (card.matches?.("ytd-channel-video-player-renderer")) return card.querySelector("#metadata-container #title");
+    return selectorElement(card, TITLE_SELECTORS);
+  }
+
+  // Title evidence and a safe place for controls are different on compact
+  // rows. Keep pills out of clamped headings, collapsed text and preview links.
+  function pillAnchor(card, type, source) {
+    const heading = cardHeading(card, type);
+    if (!heading) return source.link || null;
+    if (type === "post") return heading.closest?.("ytd-expander") || heading;
+    if (card.matches?.("ytd-child-video-renderer")) return heading.closest?.("a[href]") || heading;
+    if (card.matches?.("ytd-playlist-panel-video-renderer")) return heading.closest?.("h4") || heading;
+    if (type === "short") return heading.closest?.("h3") || heading;
+    return heading;
+  }
+
   function feedEvidence(card) {
     if (isAdvertisement(card)) return null;
     const metadataLine = Array.from(card.querySelectorAll("#metadata-line span"))
       .map((item) => compactText(item.textContent, 128)).filter(Boolean).slice(0, 3);
     const entryType = cardEntryType(card, metadataLine);
-    const heading = selectorElement(card, entryType === "post" ? ["#content-text", "#content #content-text"] : TITLE_SELECTORS);
+    const heading = cardHeading(card, entryType);
     const title = compactText(heading?.textContent, 500);
     if (!title) {
       pendingHeadings.delete(card);
@@ -638,6 +656,10 @@
   }
 
   function collectCard(card) {
+    if (typeof isYouTubeHomePlaylist === "function" && isYouTubeHomePlaylist(card)) {
+      pendingHeadings.delete(card);
+      return TagUI?.forget?.(card);
+    }
     if (!collectionEnabled) {
       pendingHeadings.delete(card);
       // During a status outage only invalidate obsolete bindings. Do not
@@ -674,7 +696,7 @@
         platform: PLATFORM, entryID: `${PLATFORM}:${entryType === "post" ? "post" : "video"}:${id}`,
         creatorID: source.id || `${PLATFORM}:collab:${id}`, entryType,
         title: "",
-        root: card, anchor: selectorElement(card, entryType === "post" ? ["#content-text"] : TITLE_SELECTORS) || source.link || null
+        root: card, anchor: pillAnchor(card, entryType, source)
       });
       return;
     }
@@ -683,8 +705,7 @@
       platform: PLATFORM, entryID: entry.entryID,
       creatorID: entry.sourceID || `${PLATFORM}:collab:${entry.entryID.slice(entry.entryID.lastIndexOf(":") + 1)}`,
       title: entry.evidence.title, entryType: entry.evidence.metadata.entryType,
-      root: card, anchor: selectorElement(card, entry.evidence.metadata.entryType === "post"
-        ? ["#content-text", "#content #content-text"] : TITLE_SELECTORS) || source.link || null
+      root: card, anchor: pillAnchor(card, entry.evidence.metadata.entryType, source)
     });
     void collectEntry(entry);
   }

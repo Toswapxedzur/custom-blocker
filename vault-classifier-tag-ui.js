@@ -238,7 +238,16 @@
       return;
     }
     const reapply = global.cbReapplyTagFilters;
-    if (typeof reapply === "function") { try { reapply(state.root); } catch (_) {} }
+    if (typeof reapply === "function") {
+      try {
+        const featured = state.root.localName === "ytd-channel-video-player-renderer";
+        reapply(state.root, featured ? {
+          entryID: state.entryID, platform: state.platform,
+          settled: !!result && !result.provisional && !result.failed && !result.skipped,
+          lookup: result?.lookup === true, correction: state.correctionPending === true
+        } : null);
+      } catch (_) {}
+    }
   }
 
   // The root is going away: lift a page blackout it owned. Feed cards need
@@ -842,6 +851,24 @@
     // DOM class — the host must stay unfingerprintable) so a click retargeted to
     // it from the closed shadow is never treated as a blocked video click.
     try { global.cbRegisterPillHost?.(host); } catch (_) {}
+    if (identity?.startsWith("youtube:")) {
+      host.style.visibility = "inherit";
+      host.style.maxWidth = "calc(100% - 6px)";
+      host.style.minWidth = "0";
+      // YouTube treats Enter on a descendant as activating the video title.
+      // Keep native button activation, but don't also open the parent link.
+      host.addEventListener?.("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+      });
+      for (const event of ["pointerdown", "mousedown", "click", "auxclick"]) {
+        host.addEventListener?.(event, e => {
+          // Sidebar rows wrap the metadata in an anchor. Stop its native
+          // activation even for plain label text and middle clicks.
+          if (event === "click" || event === "auxclick") e.preventDefault();
+          e.stopPropagation();
+        });
+      }
+    }
     const shadow = host.attachShadow?.({ mode: "closed" });
     if (!shadow) return null;
 
@@ -851,14 +878,14 @@
       // The chooser owns a separate closed-shadow portal.
       ":host{all:initial;display:inline-block;max-width:100%;color-scheme:light;contain:layout style}",
       ".rail{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;vertical-align:middle}",
-      ".chip{box-sizing:border-box;display:inline-flex;align-items:center;max-width:220px;min-height:18px;padding:1px 7px;border:0;border-radius:999px;background:var(--vault-tag-color-dark);color:#fff;font:600 11px/16px Arial,Helvetica,sans-serif;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 1px 2px rgba(0,0,0,.18)}",
+      ".chip{box-sizing:border-box;display:block;min-width:0;max-width:220px;min-height:18px;padding:1px 7px;border:0;border-radius:999px;background:var(--vault-tag-color-dark);color:#fff;font:600 11px/16px Arial,Helvetica,sans-serif;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 1px 2px rgba(0,0,0,.18)}",
       // Pills contrast with the browser preference, keeping tag hues and prediction outlines.
       ".chip.predicted{background:var(--vault-tag-color-dark);color:var(--vault-tag-color-light);border:1px dashed var(--vault-tag-color-light);box-shadow:none}",
       // The temporary "Tagging" placeholder: muted, dashed, gently pulsing.
       ".chip.tagging{background:var(--vault-tag-color-dark);color:var(--vault-tag-color-light);border:1px dashed var(--vault-tag-color-light);box-shadow:none;animation:vault-tagging 1.2s ease-in-out infinite}",
       "@keyframes vault-tagging{0%,100%{filter:brightness(.94)}50%{filter:brightness(1)}}",
       // Live correction: a delete affordance on hover, an add button, and a small panel.
-      ".chip-wrap{position:relative;display:inline-flex;align-items:center}",
+      ".chip-wrap{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%}",
       ".chip-del{position:absolute;top:-6px;right:-6px;width:14px;height:14px;padding:0;display:none;align-items:center;justify-content:center;border:0;border-radius:999px;background:#991b1b;color:#fee2e2;font:700 10px/1 Arial,Helvetica,sans-serif;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.35)}",
       ".chip-wrap.pointer-hover .chip-del,.chip-wrap:focus-within .chip-del{display:inline-flex}",
       ".add-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:18px;padding:1px 8px;border:0;border-radius:999px;background:#1e3a8a;color:#eef2ff;font:600 11px/16px Arial,Helvetica,sans-serif;cursor:pointer;opacity:.7}",
@@ -1081,6 +1108,10 @@
       };
       stateByRoot.set(root, state);
     } else {
+      if (anchor && anchor !== state.anchor && platform === "youtube" && state.host?.isConnected
+          && root.contains?.(anchor) && anchor.insertAdjacentElement) {
+        anchor.insertAdjacentElement("afterend", state.host);
+      }
       if (anchor) state.anchor = anchor;
       if (kind === "page") state.kind = "page";
       // A card may hydrate its title/creator after first paint.
