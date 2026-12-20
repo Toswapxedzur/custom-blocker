@@ -191,7 +191,8 @@ async function exercise(w) {
   retained.hidden = false;
   await until(() => hosts(retained).length === 1 && requests.some(r => r.entryID === key(50)), "route restored");
   retained.hidden = true;
-  await until(() => !hosts(retained).length, "retained page still subscribed");
+  await Promise.resolve();
+  assert.equal(hosts(retained).length, 0, "unsubscribed before any pending retry timer fires");
   const collection = fixture("ytd-rich-item-renderer",
     `<yt-lockup-view-model><yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
      <h3><a href="${watch(51)}&list=PL1">Playlist</a></h3></yt-lockup-view-model>`);

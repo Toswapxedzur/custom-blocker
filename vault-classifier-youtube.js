@@ -656,10 +656,11 @@
   }
 
   const retainedPage = "ytd-browse,ytd-search,ytd-watch-flexy";
+  const hiddenPage = retainedPage.split(",").map(tag => tag + "[hidden]").join(",");
   function collectCard(card) {
     // YouTube retains the previous route in the same document. Its cards
     // must not start or retry lookups under the new page's owner.
-    if (card.closest?.(retainedPage)?.hasAttribute?.("hidden")
+    if (card.closest?.(hiddenPage)
         || (typeof isYouTubeHomePlaylist === "function" && isYouTubeHomePlaylist(card))) {
       pendingHeadings.delete(card);
       return TagUI?.forget?.(card);
@@ -949,7 +950,17 @@
       }
       if (mutation.type === "attributes") {
         if (mutation.attributeName === "hidden") {
-          if (mutation.target.matches?.(retainedPage)) discoverCards(mutation.target);
+          const page = mutation.target;
+          if (!page.matches?.(retainedPage)) continue;
+          if (page.hasAttribute("hidden")) {
+            // Cancel the pending retry in this mutation turn. Waiting for
+            // normal discovery can let a nearly-due recheck fire first.
+            for (const card of page.querySelectorAll(CARD_SELECTOR)) {
+              cardsToProcess.delete(card);
+              pendingHeadings.delete(card);
+              TagUI?.forget?.(card);
+            }
+          } else discoverCards(page);
           continue;
         }
         // A lazy-image source is an explicit signal that the author avatar is now
