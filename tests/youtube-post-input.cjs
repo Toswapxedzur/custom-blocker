@@ -13,10 +13,22 @@ async function exercise(w) {
   const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
   let settings = { ok: true, enabled: false, tagging: true };
   let refresh;
+  const panels = [];
+  const attach = w.Element.prototype.attachShadow;
+  w.Element.prototype.attachShadow = function(options) {
+    const root = attach.call(this, options);
+    panels.push(root);
+    return root;
+  };
+  let menus = 0;
   w.chrome = { storage: { onChanged: { addListener() {} } }, runtime: {
     id: "fixture", onMessage: { addListener() {} },
     sendMessage(message, done) {
       if (message.type === "vault-classifier-collection-info") return done(settings);
+      if (message.type === "vault-classifier-classifier-taxonomy") {
+        menus++;
+        return done({ ok: true, types: [] });
+      }
       if (message.type === "vault-classifier-collect") history.push(message.entry);
       if (message.type === "vault-classifier-video-tags-batch") {
         requests.push(...message.items);
@@ -108,6 +120,12 @@ async function exercise(w) {
   assert.equal(history.find(item => item.entryID === "youtube:post:Shelf").evidence.title, "Shelf text");
   assert.equal(direct.evidence.text, undefined);
   assert(!JSON.stringify(history).match(/example99|example\.com|Photo|Wrong|Hidden/));
+
+  const addTag = panels.map(root => root.querySelector(".add-btn")).find(Boolean);
+  assert(addTag, "manual correction is available after classification");
+  addTag.click();
+  await wait(80);
+  assert.equal(menus, 1, "tag menu loads the taxonomy independently of media evidence");
 
   const policy = { postWordLimit: 3, postImages: true, videoThumbnails: true, otherImages: false,
     enabledYouTubeEntryTypes: ["video"] };

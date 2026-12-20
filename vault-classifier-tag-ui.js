@@ -516,9 +516,8 @@
   function fetchTaxonomy(platform) {
     if (!global.chrome?.runtime?.sendMessage) return Promise.resolve(null);
     const cached = taxonomyCache.get(platform);
-    const richer = moreEvidence(cached, evidence);
-    if (cached?.pending && !richer) return cached.pending;
-    if (cached && !richer && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
+    if (cached?.pending) return cached.pending;
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
     const pending = new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage({ type: "vault-classifier-classifier-taxonomy", platform }, (response) => {
