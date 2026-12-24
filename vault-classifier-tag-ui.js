@@ -87,6 +87,8 @@
   }
   const stateByRoot = new WeakMap();
   const mountedStates = new Set();
+  // Global scroll, pointer and resize events only concern visible pickers.
+  const openPanels = new Set();
   const platformEpochs = new Map();
   const hostState = new WeakMap();
   let reattachObserver = null;
@@ -664,6 +666,7 @@
 
   function closeTagPanel(state, restoreFocus = true) {
     if (!state) return;
+    openPanels.delete(state);
     state.panelGeneration = (state.panelGeneration || 0) + 1;
     const wasOpen = state.panel?.classList.contains("open");
     state.panel?.classList.remove("open");
@@ -689,7 +692,7 @@
     host.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;contain:style;overflow:visible;pointer-events:none;z-index:2147483647;";
     const shadow = host.attachShadow?.({ mode: "closed" });
     if (!shadow) return false;
-    const style = document.createElement("style"); style.textContent = state.styleText;
+    const style = document.createElement("style"); style.textContent = tagStyles();
     shadow.append(style, state.panel);
     try { global.cbRegisterPillHost?.(host); } catch (_) {}
     hostState.set(host, state); state.panelHost = host;
@@ -727,6 +730,7 @@
   async function openAddPanel(state, panel) {
     const document = panel.ownerDocument || global.document;
     const generation = state.panelGeneration = (state.panelGeneration || 0) + 1;
+    openPanels.add(state);
     panel.classList.add("open");
     if (!ensurePanelPortal(state)) { closeTagPanel(state, false); return; }
     state.panelHost.dir = state.host.dir;
@@ -874,38 +878,10 @@
 
   }
 
-  function makeHost(root, anchor, identity) {
-    const document = root?.ownerDocument || global.document;
-    if (!document?.createElement) return null;
-    const host = document.createElement("span");
-    host.style.cssText = "all:initial;display:inline-block;vertical-align:middle;margin-inline-start:6px;max-width:100%;";
-    // Register the host in the content-block interceptor's private WeakSet (not a
-    // DOM class — the host must stay unfingerprintable) so a click retargeted to
-    // it from the closed shadow is never treated as a blocked video click.
-    try { global.cbRegisterPillHost?.(host); } catch (_) {}
-    if (identity?.startsWith("youtube:")) {
-      host.style.visibility = "inherit";
-      host.style.maxWidth = "calc(100% - 6px)";
-      host.style.minWidth = "0";
-      // YouTube treats Enter on a descendant as activating the video title.
-      // Keep native button activation, but don't also open the parent link.
-      host.addEventListener?.("keydown", e => {
-        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-      });
-      for (const event of ["pointerdown", "mousedown", "click", "auxclick"]) {
-        host.addEventListener?.(event, e => {
-          // Sidebar rows wrap the metadata in an anchor. Stop its native
-          // activation even for plain label text and middle clicks.
-          if (event === "click" || event === "auxclick") e.preventDefault();
-          e.stopPropagation();
-        });
-      }
-    }
-    const shadow = host.attachShadow?.({ mode: "closed" });
-    if (!shadow) return null;
-
-    const style = document.createElement("style");
-    style.textContent = [
+  // Identical across all rail and portal roots. Build once on first mount.
+  let sharedTagStyles;
+  function tagStyles() {
+    return sharedTagStyles ??= [
       // Preserve rail containment; the hover delete affordance can overflow.
       // The chooser owns a separate closed-shadow portal.
       ":host{all:initial;display:inline-block;max-width:100%;color-scheme:light;contain:layout style}",
@@ -940,6 +916,40 @@
       '.correction-status[data-failed="true"]{color:#991b1b}',
       ".retry{border:0;border-radius:999px;padding:2px 6px;background:#eef2ff;color:#1e3a8a;font:inherit;cursor:pointer}",
     ].join("");
+  }
+
+  function makeHost(root, anchor, identity) {
+    const document = root?.ownerDocument || global.document;
+    if (!document?.createElement) return null;
+    const host = document.createElement("span");
+    host.style.cssText = "all:initial;display:inline-block;vertical-align:middle;margin-inline-start:6px;max-width:100%;";
+    // Register the host in the content-block interceptor's private WeakSet (not a
+    // DOM class — the host must stay unfingerprintable) so a click retargeted to
+    // it from the closed shadow is never treated as a blocked video click.
+    try { global.cbRegisterPillHost?.(host); } catch (_) {}
+    if (identity?.startsWith("youtube:")) {
+      host.style.visibility = "inherit";
+      host.style.maxWidth = "calc(100% - 6px)";
+      host.style.minWidth = "0";
+      // YouTube treats Enter on a descendant as activating the video title.
+      // Keep native button activation, but don't also open the parent link.
+      host.addEventListener?.("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+      });
+      for (const event of ["pointerdown", "mousedown", "click", "auxclick"]) {
+        host.addEventListener?.(event, e => {
+          // Sidebar rows wrap the metadata in an anchor. Stop its native
+          // activation even for plain label text and middle clicks.
+          if (event === "click" || event === "auxclick") e.preventDefault();
+          e.stopPropagation();
+        });
+      }
+    }
+    const shadow = host.attachShadow?.({ mode: "closed" });
+    if (!shadow) return null;
+
+    const style = document.createElement("style");
+    style.textContent = tagStyles();
     // Keep the rail layout independent; chooser placement uses viewport coordinates.
     host.style.position = "relative";
     const rail = document.createElement("span");
@@ -966,7 +976,7 @@
     } catch (_) {
       return null;
     }
-    return { host, rail, panel, status, ownerToken, styleText: style.textContent };
+    return { host, rail, panel, status, ownerToken };
   }
 
   function removeTag(state, button) {
@@ -988,6 +998,7 @@
       return;
     }
     if (!state.host?.isConnected) {
+      if (openPanels.has(state)) closeTagPanel(state, false);
       const mount = makeHost(state.root, state.anchor, state.entryID);
       if (!mount) return;
       state.host = mount.host;
@@ -995,7 +1006,6 @@
       state.panel = mount.panel;
       state.status = mount.status;
       state.ownerToken = mount.ownerToken;
-      state.styleText = mount.styleText;
       // A freshly mounted host has an empty rail. Clear the cached signature so
       // the chips are (re)populated below; otherwise, when the host is remounted
       // after the page detached it, the unchanged signature would skip the fill
@@ -1283,19 +1293,18 @@
     if (hoveredControl && !pointerInside(hoveredControl, event)) setHoveredControl(null);
   }, true);
   global.addEventListener?.("blur", () => setHoveredControl(null));
-  global.document?.addEventListener?.("pointerdown", (event) => {
+  function dismissOutsidePanels(event) {
+    if (!openPanels.size) return;
     const path = event.composedPath?.() || [];
-    for (const state of mountedStates) {
+    for (const state of openPanels) {
       if (!path.includes(state.host) && !path.includes(state.panelHost)) closeTagPanel(state, false);
     }
-  }, true);
+  }
+  global.document?.addEventListener?.("pointerdown", dismissOutsidePanels, true);
+  global.document?.addEventListener?.("scroll", dismissOutsidePanels, true);
   global.addEventListener?.("resize", () => {
-    for (const state of mountedStates) closeTagPanel(state, false);
+    for (const state of openPanels) closeTagPanel(state, false);
   });
-  global.document?.addEventListener?.("scroll", (event) => {
-    const path = event.composedPath?.() || [];
-    for (const state of mountedStates) if (!path.includes(state.host) && !path.includes(state.panelHost)) closeTagPanel(state, false);
-  }, true);
 
   global.VaultContentI18n?.onChange(() => {
     for (const state of mountedStates) {
