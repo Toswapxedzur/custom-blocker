@@ -635,13 +635,24 @@ function cbIsInPillHost(el) {
 
 // Resolve tag rules for the actual clicked ID without changing the rendered
 // ledger, exposure timers or custom-rule priority while the card rehydrates.
-function cbYouTubeNavigationBlocked(link, videoID) {
+function cbYouTubeNavigationBlocked(target, videoID) {
   const selector = PLATFORM_PROFILES.youtube.feed.cardSelectors.join(",");
-  let card = link.closest(selector);
+  let card = target.closest(selector);
   if (!card) return null;
   let parent;
   while ((parent = card.parentElement?.closest(selector))) card = parent;
   if (isPostCard(card) || isYouTubeHomePlaylist(card)) return null;
+  // A click on the card itself has no anchor. Use the same destination as
+  // the collector so a recycled card follows the new video before repaint.
+  if (!videoID) {
+    // The feed verdict already accounts for a permitted in-progress
+    // trailer. A late tag blocks new visits, not the current controls.
+    if (card.localName === "ytd-channel-video-player-renderer" && target.closest("#player-container")) {
+      return cbResolveCardVerdict(card) !== "show";
+    }
+    videoID = globalThis.VaultClassifierExtensionContract?.youtubeCardVideo(card, location.href)?.id;
+    if (!videoID) return null;
+  }
   const ui = window.VaultClassifierTagUI;
   if (!ui) return null;
   const opinions = new Map(cbVerdictLedger.get(card));
@@ -657,31 +668,54 @@ function cbYouTubeNavigationBlocked(link, videoID) {
   return cbResolveCardVerdict(card, opinions) !== "show";
 }
 
-// One capture-phase interceptor stops blocked video links and black-panel
-// clicks from navigating, across pointerdown/
-// mousedown/click/auxclick (YouTube's lockup can navigate before `click`).
-// Author/channel links, tags and the pill stay live.
+// A feed card may delegate navigation to an unlinked wrapper around the
+// thumbnail. Keep real controls interactive, including icons inside buttons.
+// A clickable card containing the media is not itself a control exemption.
+function cbCardControl(target, card, link) {
+  const control = target.closest('button, [role="button"], [role="menuitem"], [role="checkbox"], input, select, textarea, [contenteditable="true"], [aria-haspopup="menu"]');
+  return !!control && !control.contains(card) && !control.contains(link)
+    && !control.querySelector(".cb-block-panel");
+}
+
+// One capture-phase interceptor runs before the site's document and card
+// listeners. A blocked card's padding can be clickable even outside the ink.
 let cbClickInterceptorInstalled = false;
 function cbBlockNavEvent(e) {
   const t = e.target;
-  if (!t || typeof t.closest !== "function") return;
+  if (!t || typeof t.closest !== "function" || cbIsInPillHost(t)) return;
+  // A web component may retarget a button or author link to the post
+  // host. Keep the light DOM for the card, and inspect the actual control.
+  const origin = e.composedPath?.()[0];
+  const inner = origin?.closest ? origin : t;
+  if (e.type === "keydown" && (e.isComposing ||
+      (e.key !== "Enter" && !(e.key === " " && inner.closest('[role="link"], [role="button"]'))))) return;
   const card = t.closest('[data-cb-content-blocked="true"]');
-  if (cbIsInPillHost(t)) return;
+  const profile = cbContentBlockProfile();
+  const youtube = typeof CONTENT_BLOCK_PROFILES !== "undefined" && profile === CONTENT_BLOCK_PROFILES.youtube;
+  if (!card && !youtube) return;
   const panel = t.closest(".cb-block-panel");
-  const inPanel = !!panel;
   // Classic thumbnails wrap the link, so the panel can be its sibling.
   const mediaLinks = panel?.parentElement?.querySelectorAll("a[href]");
-  const link = t.closest("a[href]") || (mediaLinks?.length === 1 ? mediaLinks[0] : null);
-  const href = link ? (link.getAttribute("href") || "") : "";
-  const profile = cbContentBlockProfile();
-  let stop = !!card && (inPanel || profile?.links.test(href));
-  if (link && typeof CONTENT_BLOCK_PROFILES !== "undefined" && profile === CONTENT_BLOCK_PROFILES.youtube) {
-    const contract = globalThis.VaultClassifierExtensionContract;
-    if (contract) {
-      const id = contract.youtubeVideoIDFromURL(href, location.href);
-      if (id) stop = cbYouTubeNavigationBlocked(link, id) ?? stop;
-      else if (!inPanel) return;
+  const link = inner.closest("a[href]") || (inner !== t && t.closest("a[href]"))
+    || (mediaLinks?.length === 1 ? mediaLinks[0] : null);
+  if (!panel && cbCardControl(inner, card, link)) return;
+  const href = link?.getAttribute("href") || "";
+  let stop = !!card && (!!panel || profile?.links.test(href));
+  if (link && href && href !== "#") {
+    if (youtube) {
+      const contract = globalThis.VaultClassifierExtensionContract;
+      const id = contract?.youtubeVideoIDFromURL(href, location.href);
+      if (id) stop = cbYouTubeNavigationBlocked(t, id) ?? stop;
+      else if (contract && !panel) stop = !!card && /^(?:https?:\/\/(?:www\.)?youtube\.com)?\/post\//.test(href);
     }
+    // A media link can point directly to an image, gallery or external
+    // preview. Its padding belongs to the covered content, not the author.
+    if (!youtube && !stop && card && link.querySelector?.(".cb-block-panel")) stop = true;
+  } else if (!panel) {
+    // Page-policy roots share the visual marker. Only feed verdicts own
+    // the surrounding click surface, never the whole watch page.
+    const blockedFeed = !!card && cbVerdictLedger.has(card);
+    stop = youtube ? (cbYouTubeNavigationBlocked(t, null) ?? blockedFeed) : blockedFeed;
   }
   if (stop) {
     e.preventDefault();
@@ -692,8 +726,8 @@ function cbBlockNavEvent(e) {
 function cbInstallClickInterceptor() {
   if (cbClickInterceptorInstalled || typeof document === "undefined") return;
   cbClickInterceptorInstalled = true;
-  for (const type of ["pointerdown", "mousedown", "click", "auxclick"]) {
-    document.addEventListener(type, cbBlockNavEvent, true);
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "keydown"]) {
+    window.addEventListener(type, cbBlockNavEvent, true);
   }
 }
 

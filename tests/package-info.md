@@ -133,3 +133,6 @@ acceptance remain separate and pending. No second driver or runtime is required.
 - `youtube-card-enforcement.cjs` tests feed URL identity, fallback covers,
   click interception during card reuse and title hydration. It uses the same
   jsdom setup as the lifecycle suite and a simulated desktop bridge.
+- `blocked-card-navigation.cjs` exercises delegated card events, keyboard
+  access, controls and unblock behavior for Bilibili, Reddit, X and YouTube
+  posts. Run with Node 22 and jsdom 26.1.0 on NODE_PATH.
