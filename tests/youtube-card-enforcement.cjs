@@ -108,6 +108,38 @@ async function exercise(w) {
   fallback.thumb.replaceChildren(doc.createElement("img"));
   await until(fallback.panel, "plain image link uncovered");
   const [allowed, blocked] = cards;
+  // Rounded thumbnails expose their parent anchor and a larger delegated
+  // click surface. Even handlers registered at document capture must not run.
+  const outer = blocked.thumb.parentElement;
+  const edge = doc.createElement("div");
+  edge.setAttribute("role", "link");
+  outer.append(edge);
+  const menu = doc.createElement("button");
+  menu.innerHTML = "<span>More</span>";
+  outer.append(menu);
+  const nested = menu.cloneNode(true);
+  blocked.thumb.append(nested);
+  const capture = [];
+  const observe = e => capture.push(e.type);
+  doc.addEventListener("click", observe, true);
+  for (const kind of ["pointerdown","mousedown","pointerup","mouseup","click","auxclick"]) {
+    for (const el of [blocked.card, outer, edge, blocked.panel(), blocked.thumb, blocked.title]) {
+      assert(stopped(el, kind), kind + " leaked via " + el.localName);
+    }
+    assert(!stopped(allowed.card, kind));
+    assert(!stopped(menu.firstChild, kind));
+    assert(!stopped(nested.firstChild, kind));
+    assert(!stopped(blocked.author, kind));
+  }
+  doc.removeEventListener("click", observe, true);
+  assert.equal(capture.length, 4);
+  nested.remove();
+  const keyStopped = (node, key) => !node.dispatchEvent(new w.KeyboardEvent("keydown", {
+    key, bubbles:true, cancelable:true, composed:true
+  }));
+  assert(keyStopped(edge, "Enter") && keyStopped(edge, " "));
+  assert(!keyStopped(edge, "Tab") && !keyStopped(menu, "Enter"));
+  assert(!keyStopped(blocked.author, "Enter") && !keyStopped(allowed.title, "Enter"));
   const before = requests.length;
   allowed.title.href = watch(2);
   blocked.title.href = watch(1);
@@ -121,6 +153,8 @@ async function exercise(w) {
   assert.equal(requests.length, before, "conflicting title and thumbnail must not dispatch");
   allowed.thumb.href = allowed.title.href;
   blocked.thumb.href = blocked.title.href;
+  assert(stopped(allowed.card), "newly blocked wrapper before paint");
+  assert(!stopped(blocked.card), "recycled wrapper before paint");
   assert(!stopped(blocked.panel()), "old panel must not block a known allowed target");
   await wait(220);
   assert(allowed.panel() && !blocked.panel());
@@ -274,6 +308,8 @@ async function exercise(w) {
   w.featureState(feature, {...update, settled:true});
   await w.filters([filter]);
   assert(!feature.querySelector(".cb-block-panel"), "late answer interrupted playback");
+  assert(!stopped(trailer) && !stopped(container), "late tag disabled in-progress player");
+  assert(stopped(feature.querySelector("a")), "late result should still prevent a new visit");
   await w.filters([]);
   await w.filters([filter]);
   assert(feature.querySelector(".cb-block-panel"), "re-enabled rule inherited earlier exemption");
