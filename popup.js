@@ -2162,7 +2162,15 @@ function renderSurfaceHides(group, draft, editable) {
   if (surfaceHidesHelp) surfaceHidesHelp.textContent = t("surfaceHide.contentHelp");
   const enabled = new Set(getDraftSurfaceHides(group, draft));
 
+  let introducedDestinations = false;
   for (const entry of entries) {
+    if (entry.blocksPage && !introducedDestinations) {
+      const help = document.createElement("p");
+      help.className = "field-help";
+      help.textContent = t("contentType.help");
+      surfaceHidesList.appendChild(help);
+      introducedDestinations = true;
+    }
     const row = document.createElement("label");
     row.className = "surface-hide-row";
 
@@ -2193,7 +2201,7 @@ function renderSurfaceHides(group, draft, editable) {
     const text = document.createElement("span");
     text.textContent = t(entry.labelKey);
     text.dataset.infoKey = "surface-hide:" + entry.id;
-    text.dataset.infoCopy = t(surfaceHideEntryScope(entry) === "entry" ? "info.hideEntry" : "info.hidePlatform", { control: t(entry.labelKey) });
+    text.dataset.infoCopy = entry.blocksPage ? t("contentType.help") : t(surfaceHideEntryScope(entry) === "entry" ? "info.hideEntry" : "info.hidePlatform", { control: t(entry.labelKey) });
 
     // Entry-scoped hides (e.g. YouTube comments) only apply on pages matching
     // the group's author scope — flag that inline so it isn't mistaken for a

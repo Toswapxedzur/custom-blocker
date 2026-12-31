@@ -988,6 +988,138 @@ function isYouTubeHomePlaylist(card) {
     + 'a#thumbnail[href*="/playlist?"],h3 a[href*="/playlist?"],a.ytLockupViewModelContentImage[href*="/playlist?"]'));
 }
 
+// The same destination predicate drives link hiding and the normal page policy.
+// Use only the address. Never infer a video's subject, duration or live state.
+// Existing shelf IDs deliberately have no page predicate.
+const CONTENT_LINK_PREFIX = "__cb_destination__:";
+const CONTENT_DESTINATIONS = {
+  youtube: {
+    playables: /^\/playables(?:\/|$)/,
+    shorts: /^\/(?:shorts(?:\/|$)|(?:@[^/]+|(?:channel|user|c)\/[^/]+)\/shorts(?:\/|$))/,
+    videos: ({ hostname, pathname: p, searchParams: q }) => hostname === "youtu.be"
+      ? /^\/[\w-]+\/?$/.test(p)
+      : (/^\/watch\/?$/.test(p) && !!q.get("v")) || /^\/(?:embed|v)\/[\w-]+/.test(p),
+    clips: /^\/clip\/[^/]+/,
+    live: /^\/(?:live(?:\/|$)|(?:@[^/]+|(?:channel|user|c)\/[^/]+)\/(?:streams|live)(?:\/|$))/,
+    posts: /^\/(?:post\/[^/]+|(?:@[^/]+|(?:channel|user|c)\/[^/]+)\/(?:community|posts)(?:\/|$))/,
+    playlists: /^\/(?:playlist\/?$|(?:@[^/]+|(?:channel|user|c)\/[^/]+)\/playlists(?:\/|$))/,
+    explore: /^\/feed\/(?:explore|trending)(?:\/|$)/
+  },
+  tiktok: {
+    videos: /^\/(?:@[^/]+\/video|embed\/v2|player\/v1)\/\d+/,
+    photos: /^\/@[^/]+\/photo\/\d+/,
+    live: /^\/(?:@[^/]+\/)?live(?:\/|$)/,
+    tags: /^\/tag\/[^/]+/,
+    explore: /^\/explore(?:\/|$)/
+  },
+  facebook: {
+    videos: /^\/(?:watch(?!\/reel(?:\/|$))(?:\/|$)|share\/v\/|video\.php$|(?:[^/]+\/)?videos(?:\/|$))/,
+    reels: /^\/(?:reels?|watch\/reel|share\/r)(?:\/|$)/,
+    stories: /^\/stories(?:\/|$)/,
+    posts: /^\/(?:(?:[^/]+|groups\/[^/]+)\/(?:posts|permalink)\/[^/]+|(?:story|permalink)\.php$|share\/p\/)/,
+    photos: /^\/(?:photo(?:\.php)?(?:\/|$)|[^/]+\/photos(?:\/|$))/,
+    games: /^\/gaming(?:\/|$)/,
+    marketplace: /^\/marketplace(?:\/|$)/,
+    groups: /^\/groups(?:\/|$)/
+  },
+  instagram: {
+    reels: /^\/(?:[^/]+\/)?reels?(?:\/|$)/,
+    posts: /^\/(?:[^/]+\/)?p\/[^/]+/,
+    stories: /^\/stories(?:\/|$)/,
+    videos: /^\/tv\/[^/]+/,
+    explore: /^\/(?:explore|popular)(?:\/|$)/
+  },
+  twitch: {
+    videos: /^\/(?:[^/]+\/)?videos(?:\/|$)/,
+    clips: ({ hostname, pathname: p }) => hostname === "clips.twitch.tv"
+      ? /^\/[^/]+/.test(p) : /^\/(?:[^/]+\/)?clips?(?:\/|$)/.test(p),
+    explore: /^\/directory(?:\/|$)/
+  },
+  reddit: {
+    posts: /^\/(?:(?:r|user)\/[^/]+\/)?comments\/[a-z0-9]+(?:\/|$)/i,
+    photos: /^\/gallery\/[a-z0-9]+(?:\/|$)/i,
+    popular: /^\/r\/(?:popular|all)(?:\/|$)/i,
+    communities: /^\/r\/[^/]+\/?$/i
+  },
+  discord: {
+    explore: /^\/(?:servers|discovery)(?:\/|$)/,
+    channels: /^\/channels\/\d+(?:\/|$)/,
+    messages: /^\/channels\/@me(?:\/|$)/
+  },
+  twitter: {
+    posts: /^\/(?:[\w]+\/status(?:es)?|i\/web\/status)\/\d+(?:\/|$)/,
+    spaces: /^\/i\/spaces(?:\/|$)/,
+    lists: /^\/(?:i|[\w]+)\/lists(?:\/|$)/,
+    communities: /^\/i\/communities(?:\/|$)/,
+    explore: /^\/explore(?:\/|$)/,
+    messages: /^\/(?:messages|i\/chat)(?:\/|$)/
+  },
+  bluesky: {
+    posts: /^\/profile\/[^/]+\/post\/[^/]+/,
+    lists: /^\/(?:lists(?:\/|$)|profile\/[^/]+\/lists\/[^/]+)/,
+    feeds: /^\/(?:feeds(?:\/|$)|profile\/[^/]+\/feed\/[^/]+)/
+  },
+  threads: { posts: /^\/(?:@[^/]+\/post|t)\/[^/]+/ },
+  substack: {
+    posts: /^\/(?:p\/[^/]+|home\/post\/p-\d+)/,
+    notes: /^\/(?:@[^/]+\/)?notes?(?:\/|$)/
+  },
+  bilibili: {
+    videos: /^\/video\/(?:BV[\w]+|av\d+)(?:\/|$)/i,
+    series: /^\/bangumi\/(?:play|media)\/[^/]+/,
+    articles: /^\/read\/(?:cv\d+|home)(?:\/|$)/,
+    posts: ({ hostname, pathname: p }) => /^\/opus\/\d+/.test(p) || (hostname === "t.bilibili.com" && /^\/\d+\/?$/.test(p)),
+    live: ({ hostname, pathname: p }) => hostname === "live.bilibili.com" && /^\/(?:\d+|blanc\/\d+)?\/?$/.test(p),
+    popular: /^\/v\/popular(?:\/|$)/
+  },
+  rumble: {
+    videos: /^\/(?:v[a-z0-9]+-[^/]+\.html|embed\/[^/]+)/i,
+    shorts: /^\/shorts(?:\/|$)/
+  },
+  pinterest: { pins: /^\/pin\/[^/]+/, explore: /^\/ideas(?:\/|$)/ },
+  kick: {
+    videos: /^\/[^/]+\/videos(?:\/|$)/,
+    clips: ({ pathname: p, searchParams: q }) => /^\/[^/]+\/clips?(?:\/|$)/.test(p)
+      || (/^\/[^/]+\/?$/.test(p) && /^clip_[\w-]+$/.test(q.get("clip"))),
+    explore: /^\/(?:browse|category)(?:\/|$)/,
+    events: /^\/events(?:\/|$)/
+  },
+  tumblr: {
+    posts: /^\/(?:post|[^/]+|blog\/view\/[^/]+)\/\d+(?:\/|$)/,
+    tags: /^\/tagged\/[^/]+/,
+    communities: /^\/communities(?:\/|$)/,
+    explore: /^\/explore(?:\/|$)/
+  },
+  peertube: {
+    videos: /^\/(?:w\/(?!p\/)|videos\/(?:watch|embed)\/(?!playlist\/))[^/]+/,
+    playlists: /^\/(?:w\/p|videos\/(?:watch|embed)\/playlist)\/[^/]+/,
+    explore: /^\/videos\/(?:browse|trending|recently-added)(?:\/|$)/
+  },
+  pixelfed: { posts: /^\/p\/[^/]+\/\d+/, explore: /^\/(?:discover|explore)(?:\/|$)/ },
+  kuaishou: {
+    shorts: /^\/short-video\/[^/]+/,
+    tags: /^\/hashtag\/[^/]+/,
+    feeds: /^\/new-reco(?:\/|$)/,
+    live: /^\/live(?:\/|$)/
+  }
+};
+
+function matchesContentDestination(platform, id, url) {
+  if (typeof id !== "string" || !id.startsWith("block-") || !/^https?:$/.test(url.protocol) || !isPlatformHost(platform, url.hostname)) return false;
+  const routes = CONTENT_DESTINATIONS[platform], key = id.slice(6);
+  if (!routes || !Object.prototype.hasOwnProperty.call(routes, key)) return false;
+  const route = routes[key];
+  return typeof route === "function" ? route(url) : route.test(url.pathname);
+}
+
+function matchesContentPage(platform, id, page) {
+  if (typeof id !== "string" || !id.startsWith("block-") || !isPlatformHost(platform, page.hostname)) return false;
+  try {
+    const url = new URL(page.url || "https://" + page.hostname + page.pathname);
+    return matchesContentDestination(platform, id, url);
+  } catch { return false; }
+}
+
 const SURFACE_FEED_CARDS_DIRECTIVE_PREFIX = "__cb_surface_feed_cards__:";
 
 function getSurfaceFeedCardsDirective(groupType) {
@@ -1035,6 +1167,10 @@ function getSurfaceHideEntries(groupType) {
       selectors,
       warnOnEnableKey: category.warnOnEnableKey
     });
+  }
+  for (const key of Object.keys(CONTENT_DESTINATIONS[type] || {})) {
+    const id = "block-" + key;
+    entries.push({ id, labelKey: "contentType." + key, blocksPage: true, selectors: [CONTENT_LINK_PREFIX + id] });
   }
   return entries;
 }
@@ -1767,6 +1903,8 @@ const __cbPlatformRegistry = {
   matchesTwitterGroup,
   matchesPlatformFeedGroup,
   matchesProfileGroup,
+  matchesContentDestination,
+  matchesContentPage,
   getSurfaceHideEntries,
   normalizeSurfaceHides,
   getSurfaceHideSelectors,

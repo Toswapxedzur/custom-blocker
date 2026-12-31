@@ -136,3 +136,8 @@ acceptance remain separate and pending. No second driver or runtime is required.
 - `blocked-card-navigation.cjs` exercises delegated card events, keyboard
   access, controls and unblock behavior for Bilibili, Reddit, X and YouTube
   posts. Run with Node 22 and jsdom 26.1.0 on NODE_PATH.
+- `content-destinations.cjs` runs offline with Node 22 and jsdom 26.1.0. It
+  covers the platform switches in the editor, locale keys, ordinary links,
+  reusable anchors, card boundaries and overlapping hide reasons. Use
+  `runner-scopes-union.js` for timed enforcement, snooze and direct visits,
+  and `youtube-card-enforcement.cjs` for featured player audio.

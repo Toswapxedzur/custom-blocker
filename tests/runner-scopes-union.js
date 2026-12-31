@@ -183,6 +183,41 @@ check("combined platform and sole Website patch keeps existing Website alias", !
 const deletedWeb = sanitize([{ ...independent, scopes: independent.scopes.filter(line => !S.lineBelongsTo(line, websiteAlias)) }])[0];
 check("explicit entry removal keeps original Website and peer Apps", !S.groupPlatforms(deletedWeb).includes(websiteAlias) && S.flatFromScopes(deletedWeb, "site").sites.join() === "example.com" && S.flatFromScopes(deletedWeb, "apps").apps.length === 1);
 
+// A destination-only group has neither a creator rule nor a classifier rule.
+const only = id => S.scopeLinesFromFlat({sourceMode:"nobody", surfaceHides:[id]}, "youtube");
+const game = "https://www.youtube.com/playables/abc";
+const budget = {u1:1200000};
+context.__groups = sanitize([{ ...raw, scopes:only("block-playables") }]);
+check("saved destination survives normalization", S.flatFromScopes(sanitize(context.__groups)[0],"youtube").surfaceHides.join() === "block-playables");
+const unspent = session(game,"/playables/abc");
+check("time allowance precedes both actions", unspent.showTimer && !unspent.shouldExitPage && !unspent.surfaceHides.length, unspent);
+const spent = session(game,"/playables/abc",budget);
+check("after allowance hide and cover without tagging", spent.shouldExitPage && spent.exit.action==="cover" && spent.surfaceHides.length===1 && !spent.feedFilters.length,spent);
+const snoozed = run(`buildPageSession(__pc,__groups,__t,{},{u1:{untilMs:${now+60000}}},${now})`);
+check("snooze suspends destination and hide",!snoozed.shouldExitPage && !snoozed.surfaceHides.length,snoozed);
+check("unrelated video stays open",!session("https://www.youtube.com/watch?v=v","/watch",budget).shouldExitPage);
+check("wrong host stays open",!session("https://www.youtube.com.example.org/playables","/playables",budget).shouldExitPage);
+context.__groups = sanitize([{ ...raw, scopes:only("home-playlists") }]);
+check("existing Home playlist hide never blocks dedicated playlists", !session("https://www.youtube.com/playlist?list=abc","/playlist",budget).shouldExitPage);
+context.__groups = sanitize([{ ...raw, scopes:only("block-playlists") }]);
+check("playlist rule leaves individual videos addressable", !session("https://www.youtube.com/watch?v=v&list=l","/watch",budget).shouldExitPage && session("https://www.youtube.com/playlist?list=l","/playlist",budget).shouldExitPage);
+
+// Every editor option must reach the actual background session after saving.
+for (const [site,row] of Object.entries(require("./content-destination-urls.json"))) {
+  const [host,...paths] = row.split(" ");
+  const entries = run(`getSurfaceHideEntries("${site}").filter(e => e.blocksPage)`);
+  entries.forEach(({id},i) => {
+    const url = new URL(paths[i],"https://"+host);
+    const rules = S.scopeLinesFromFlat({sourceMode:"nobody", discordMode:"include", discordTargets:[], surfaceHides:[id]},site);
+    context.__groups = sanitize([{ ...raw, groupType:site, scopes:rules }]);
+    const blocked = session(url.href,url.pathname,budget);
+    const control = session("https://"+host+"/settings","/settings",budget);
+    check(site+" "+id+" survives save, covers its target and leaves settings alone",
+      blocked.exit?.action === "cover" && blocked.surfaceHides.length === 1 && !blocked.feedFilters.length &&
+      !control.shouldExitPage && control.surfaceHides.length === 1, {blocked,control});
+  });
+}
+
 console.log(`SCOPES UNION TOTAL ${pass + fail} PASS ${pass} FAIL ${fail}`);
 console.log(fail === 0 ? "__CB_TEST_RESULT__: OK" : "__CB_TEST_RESULT__: FAIL");
 if (fail) process.exitCode = 1;

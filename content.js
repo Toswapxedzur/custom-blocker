@@ -106,7 +106,7 @@ let heartbeatIntervalId = null;
 let lastHeartbeatAt = Date.now();
 let lastKnownUrl = location.href;
 let refreshDebounceTimeoutId = null;
-let feedObserver = null;
+let feedObserver = null, feedObservesLinks = false;
 let feedApplyRafId = null;
 let latestFeedFilters = [];
 let latestSurfaceHides = [];
@@ -539,37 +539,37 @@ function matchesFeedFilter(cardData, filter) {
 
 function restoreHiddenFeedCards() {
   for (const card of document.querySelectorAll('[data-custom-blocker-feed-hidden="true"]')) {
-    if (card.dataset.customBlockerFeedPrevDisplay !== undefined) {
-      card.style.display = card.dataset.customBlockerFeedPrevDisplay;
-      delete card.dataset.customBlockerFeedPrevDisplay;
-    } else {
-      card.style.removeProperty("display");
+    showElement(card);
+  }
+}
+
+// A feed rule and a surface switch can hide the same node in either order.
+// Save its display once, then restore it when the last reason clears.
+function updateHiddenDisplay(el) {
+  if (el.dataset.cbSurfaceHidden === "1" || el.dataset.customBlockerFeedHidden === "true") {
+    if (el.dataset.cbPrevDisplay === undefined) {
+      el.dataset.cbPrevDisplay = el.style.display || "";
+      el.dataset.cbPrevPriority = el.style.getPropertyPriority("display");
     }
-    card.removeAttribute("data-custom-blocker-feed-hidden");
-    card.removeAttribute("aria-hidden");
+    el.style.setProperty("display", "none", "important");
+  } else if (el.dataset.cbPrevDisplay !== undefined) {
+    el.style.setProperty("display", el.dataset.cbPrevDisplay, el.dataset.cbPrevPriority || "");
+    delete el.dataset.cbPrevDisplay;
+    delete el.dataset.cbPrevPriority;
   }
 }
 
 function hideElement(element) {
   if (!element || element.dataset.customBlockerFeedHidden === "true") return;
   element.dataset.customBlockerFeedHidden = "true";
-  element.dataset.customBlockerFeedPrevDisplay = element.style.display || "";
-  element.style.display = "none";
+  updateHiddenDisplay(element);
   element.setAttribute("aria-hidden", "true");
 }
 
-// Idempotent inverse of hideElement for a single card (used by the cascade
-// applier, which decides each card independently rather than restoring the
-// whole feed every pass).
 function showElement(element) {
   if (!element || element.dataset.customBlockerFeedHidden !== "true") return;
-  if (element.dataset.customBlockerFeedPrevDisplay !== undefined) {
-    element.style.display = element.dataset.customBlockerFeedPrevDisplay;
-    delete element.dataset.customBlockerFeedPrevDisplay;
-  } else {
-    element.style.removeProperty("display");
-  }
-  element.removeAttribute("data-custom-blocker-feed-hidden");
+  delete element.dataset.customBlockerFeedHidden;
+  updateHiddenDisplay(element);
   element.removeAttribute("aria-hidden");
 }
 
@@ -884,7 +884,7 @@ function cbResolveCardVerdict(card, entry = cbVerdictLedger.get(card)) {
 
 function cbApplyCard(card) {
   const verdict = cbResolveCardVerdict(card);
-  if (verdict !== "show" && card.localName === "ytd-channel-video-player-renderer") {
+  if (card.localName === "ytd-channel-video-player-renderer" && (verdict !== "show" || card.dataset.cbSurfaceHidden === "1")) {
     for (const video of card.querySelectorAll("#player-container video")) {
       if (!video.paused) video.pause();
     }
@@ -1065,7 +1065,7 @@ function cbFeaturedPlayback(event) {
   if (video?.localName !== "video") return;
   const card = video.closest("ytd-channel-video-player-renderer");
   if (!card || !video.closest("#player-container")) return;
-  if (event.type !== "ended" && cbResolveCardVerdict(card) !== "show") {
+  if (event.type !== "ended" && (card.dataset.cbSurfaceHidden === "1" || cbResolveCardVerdict(card) !== "show")) {
     video.pause();
     return;
   }
@@ -1243,6 +1243,8 @@ function changedFeedRoots(records) {
   for (const record of records) {
     const target = record.target?.nodeType === 1 ? record.target : record.target?.parentElement;
     let card = null; try { card = selector && target?.closest?.(selector); } catch {}
+    if (target && (record.attributeName === "href" || record.removedNodes?.length) &&
+        latestSurfaceHides.some(s => s.startsWith(CONTENT_LINK_PREFIX))) roots.add(target);
     if (card) roots.add(card);
     else for (const added of record.addedNodes || []) if (added.nodeType === 1) roots.add(added);
     for (const removed of record.removedNodes || []) if (removed.nodeType === 1) {
@@ -1389,7 +1391,7 @@ function scheduleApplyFeedFilters(roots = null) {
 }
 
 // The last feed order / filters / surface hides applied (see handleSession).
-// Surface hides ("hide elements" toggles) are plain CSS-selector hides; they
+// Surface hides use selectors and destination predicates. They
 // share the page MutationObserver with the feed filters but use a separate
 // hidden marker so each can restore independently.
 let cbSessionFilterKey = "";
@@ -1420,12 +1422,25 @@ function reconcilePageMutations() {
 }
 
 function applySurfaceHides() {
+  // Destination-only rules are common on busy feeds. Reconcile the delta
+  // instead of toggling every hidden element on every mutation.
+  if (latestSurfaceHides.length && latestSurfaceHides.every(s => s.startsWith(CONTENT_LINK_PREFIX))) {
+    const targets = contentLinkTargets(getCurrentFeedSite(), latestSurfaceHides.map(s => s.slice(CONTENT_LINK_PREFIX.length)));
+    restoreSurfaceHidden(targets);
+    for (const target of targets) hideSurfaceElement(target);
+    return;
+  }
   restoreSurfaceHidden();
   if (latestSurfaceHides.length === 0) return;
   // Query each selector independently so one unsupported/invalid selector (e.g.
   // a `:has()` variant an older engine rejects) can't throw away every other
   // hide — previously a single bad selector left ALL widgets visible.
+  const destinations = [];
   for (const selector of latestSurfaceHides) {
+    if (selector.startsWith(CONTENT_LINK_PREFIX)) {
+      destinations.push(selector.slice(CONTENT_LINK_PREFIX.length));
+      continue;
+    }
     if (selector === YOUTUBE_HOME_PLAYLISTS) {
       if (location.pathname !== "/" || getCurrentFeedSite() !== "youtube") continue;
       const cards = getFeedCardElements("youtube");
@@ -1444,24 +1459,105 @@ function applySurfaceHides() {
     try { nodes = document.querySelectorAll(selector); } catch { continue; }
     for (const el of nodes) hideSurfaceElement(el);
   }
+  if (destinations.length) for (const target of contentLinkTargets(getCurrentFeedSite(), destinations)) hideSurfaceElement(target);
+}
+
+// Promote primary links only to a known single-item host. A citation in a
+// post, a mixed shelf or a link outside a known card stays a link-only hide.
+const destinationCards = {
+  youtube: [...PLATFORM_PROFILES.youtube.feed.cardSelectors, YOUTUBE_PLAYLIST_RENDERERS,
+    "ytd-mini-game-card-view-model,mini-game-card-view-model,ytm-shorts-lockup-view-model,ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer"].join(","),
+  twitter: 'article[data-testid="tweet"],li > div[role="article"]',
+  bluesky: '[data-testid^="feedItem"],[role="article"],article',
+  facebook: '[role="article"],[data-pagelet*="FeedUnit"],article,[role="list"] > [role="listitem"]',
+  reddit: "shreddit-post,div.thing[data-subreddit]",
+  bilibili: ".bili-video-card,.floor-single-card,.video-page-card-small",
+  pinterest: '[data-test-id="pin"]',
+  peertube: "my-video-miniature,.video-miniature",
+  twitch: '[data-a-target="preview-card"]'
+};
+const destinationBody = 'blockquote,[contenteditable="true"],#description,#content-text,#home-content-text,[data-testid="tweetText"],[data-testid="postText"],[data-ad-preview="message"]';
+
+function destinationTarget(link, site, id) {
+  // Topic links, community links, directories etc. often occur in a byline.
+  if (!["block-playables","block-shorts","block-posts","block-playlists","block-videos","block-clips",
+        "block-reels","block-notes","block-pins","block-live","block-photos","block-series"].includes(id)
+      || link.closest(destinationBody)) return link;
+  const feed = PLATFORM_PROFILES[site]?.feed;
+  // Use dedicated item hosts, never a generic list, feed or clickable ancestor.
+  const selector = destinationCards[site] || feed?.containerSelectors?.filter(s =>
+    s === "article" || s === '[role="article"]' || s.startsWith("[data-")).join(",");
+  const card = selector && link.closest(selector);
+  if (!card) return link;
+  if (site === "youtube") {
+    if (id !== "block-posts" && card.matches("ytd-post-renderer,ytd-backstage-post-thread-renderer,ytd-backstage-post-renderer")) return link;
+    if (id === "block-playables") return card.closest("ytd-rich-item-renderer") || card;
+    const collection = card.matches(YOUTUBE_PLAYLIST_RENDERERS) ||
+      card.querySelector("yt-collection-thumbnail-view-model,ytd-playlist-thumbnail");
+    if (collection) return id === "block-playlists" ? card : link;
+    const primary = card.querySelector("a#thumbnail[href],a#video-title[href],a.ytLockupViewModelContentImage[href],h3 a[href]");
+    if (primary && primary !== link && primary.href !== link.href) return link;
+    return card;
+  }
+  if (site === "twitter") {
+    // Signed-out timelines have a direct overlay link instead of a time.
+    return id === "block-posts" && (link.querySelector("time") || link.parentElement === card) ? card : link;
+  }
+  if (site === "facebook" && card.matches('[role="listitem"]') &&
+      (id !== "block-videos" || !link.querySelector("img,video"))) return link;
+  if (site === "reddit" && id !== "block-posts") {
+    if (id !== "block-photos" || link.closest('[slot="text-body"],[slot="comment"]')) return link;
+    return card;
+  }
+  // An embedded item or outbound citation must not suppress the surrounding
+  // post. Prefer the platform's own permalink or primary media anchor.
+  const primary = feed?.hrefSelectors?.join(",");
+  const first = primary && [...card.querySelectorAll(primary)].find(a => !a.closest(destinationBody));
+  return first && first !== link && first.href !== link.href ? link : card;
+}
+
+// Virtual feeds reuse anchors. Cache the parsed verdict only while the
+// resolved address, site and active switches are identical.
+const contentLinkCache = new WeakMap();
+function contentLinkTargets(site, ids) {
+  const targets = new Set();
+  const signature = [site, ...ids].join(",");
+  for (const link of document.querySelectorAll("a[href]")) {
+    const href = link.href;
+    if (!href || typeof href !== "string") continue;
+    let cached = contentLinkCache.get(link);
+    if (!cached || cached.href !== href || cached.signature !== signature) {
+      let id;
+      try {
+        const url = new URL(href);
+        id = ids.find(key => matchesContentDestination(site, key, url));
+      } catch { /* Malformed links have no known destination. */ }
+      cached = { href, signature, id };
+      contentLinkCache.set(link, cached);
+    }
+    if (cached.id) targets.add(destinationTarget(link, site, cached.id));
+  }
+  // Home collections sometimes link straight to their first watch page.
+  // Never classify a watch URL with a list parameter as a playlist page.
+  if (site === "youtube" && ids.includes("block-playlists") && location.pathname === "/") {
+    for (const card of document.querySelectorAll(destinationCards.youtube)) {
+      if (isYouTubeHomePlaylist(card)) targets.add(card);
+    }
+  }
+  return targets;
 }
 
 function hideSurfaceElement(el) {
-  if (!el || el.dataset.cbSurfaceHidden === "1") return;
+  if (!el || (el.dataset.cbSurfaceHidden === "1" && el.style.display === "none")) return;
   el.dataset.cbSurfaceHidden = "1";
-  el.dataset.cbSurfacePrevDisplay = el.style.display || "";
-  el.style.display = "none";
+  updateHiddenDisplay(el);
 }
 
-function restoreSurfaceHidden() {
+function restoreSurfaceHidden(keep) {
   for (const el of document.querySelectorAll('[data-cb-surface-hidden="1"]')) {
-    if (el.dataset.cbSurfacePrevDisplay !== undefined) {
-      el.style.display = el.dataset.cbSurfacePrevDisplay;
-      delete el.dataset.cbSurfacePrevDisplay;
-    } else {
-      el.style.removeProperty("display");
-    }
-    el.removeAttribute("data-cb-surface-hidden");
+    if (keep?.has(el)) continue;
+    delete el.dataset.cbSurfaceHidden;
+    updateHiddenDisplay(el);
   }
 }
 
@@ -1472,11 +1568,13 @@ function ensureFeedObserver() {
     restoreSurfaceHidden();
     return;
   }
-  if (feedObserver) return;
+  const watchLinks = getCurrentFeedSite() === "youtube" || latestSurfaceHides.some(s => s.startsWith(CONTENT_LINK_PREFIX));
+  if (feedObserver && feedObservesLinks === watchLinks) return;
+  if (feedObserver) feedObserver.disconnect();
+  feedObservesLinks = watchLinks;
   feedObserver = new MutationObserver(records => { const roots = changedFeedRoots(records); if (roots.length) scheduleApplyFeedFilters(roots); });
   const root = document.body || document.documentElement;
   if (!root) return;
-  const watchLinks = getCurrentFeedSite() === "youtube";
   feedObserver.observe(root, { childList: true, subtree: true,
     ...(watchLinks ? { attributes: true, attributeFilter: ["href"] } : {}) });
 }
