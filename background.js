@@ -428,6 +428,7 @@ function cbGroupSourceAxisView(group, platform, entry) {
 
 function cbLineMatchesPage(group, line, pageContext) {
   if (!line) return false;
+  if (line.surface === "shelf") return matchesContentPage(line.platform, line.shelf, pageContext);
   if (line.surface === "site") return siteLineBlocks(line, pageContext.hostname, pageContext.pathname);
   if (line.surface === "pages") {
     if (line.tagFilter) return false;
@@ -776,7 +777,7 @@ function buildPlatformFeedFilters(pageContext, groups, usageTimersMs, groupSnooz
   return filters;
 }
 
-// Collects the "hide elements" (shelf) CSS selectors contributed by every
+// Collects shelf selectors and destination directives contributed by every
 // active platform group's shelf lines on the current host. These are
 // independent of the coarse blocking predicate — a group can hide the Shorts
 // button or promoted posts without blocking the page.
@@ -929,12 +930,11 @@ function cbLeadExit(lead, pageContext, groupSnoozes, now) {
 }
 
 // The page action of a group on this page: "block" when any of its matching
-// site / pages / home lines blocks, "pause" when they all pause.
+// site / pages / home / destination lines blocks, "pause" when they all pause.
 function cbGroupPageAction(group, pageContext) {
   const lines = Array.isArray(group?.scopes) ? group.scopes : [];
   let sawPause = false;
   for (const line of lines) {
-    if (line.surface !== "site" && line.surface !== "pages" && line.surface !== "home") continue;
     if (!cbLineMatchesPage(group, line, pageContext)) continue;
     if (line.action !== "pause") return "block";
     sawPause = true;

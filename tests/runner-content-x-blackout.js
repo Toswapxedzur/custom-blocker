@@ -27,7 +27,7 @@ function extractBlock(name) {
 }
 
 class El {
-  constructor(tag, attrs = {}) { this.tagName = tag.toUpperCase(); this.attrs = { ...attrs }; this.children = []; this.parentElement = null; this.dataset = {}; this.style = { removeProperty() {} }; this.isConnected = true; this.className = attrs.class || ""; }
+  constructor(tag, attrs = {}) { this.tagName = tag.toUpperCase(); this.attrs = { ...attrs }; this.children = []; this.parentElement = null; this.dataset = {}; this.style = { removeProperty() {}, getPropertyPriority() { return ""; }, setProperty(k,v) { this[k]=v; } }; this.isConnected = true; this.className = attrs.class || ""; }
   append(...kids) { for (const k of kids) { k.parentElement = this; this.children.push(k); } return this; }
   appendChild(k) { this.append(k); return k; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((c) => c !== this); this.parentElement = null; }
@@ -107,7 +107,7 @@ vm.runInContext([
   "const cbVerdictLedger = new WeakMap(); const cbTrackedCards = new Set(); let cbGroupIndex = new Map(); let cbGroupOrderKey = '';",
   ...["normalizeHostname", "getCurrentFeedSite", "cbContentBlockProfile", "cbFindMediaAll", "cbCoverMedia", "cbUncoverMedia", "feedQuery", "forgetFeedExposure", "getFeedCardElements", "getFeedCardTags", "getFeedCardData",
       "matchesTagFilter", "matchesFeedFilter", "cbSetGroupOrder", "cbSetCardVerdict", "cbClearSource", "cbResolveCardVerdict", "cbApplyCard",
-      "cbEnsureRelative", "dimElement", "undimElement", "hideElement", "showElement", "applyFeedFilters", "extractRedditSubredditFromCard", "isPostCard", "getFeedCardHref", "getFeedCardCreators"].map(extractFunction)
+      "cbEnsureRelative", "dimElement", "undimElement", "updateHiddenDisplay", "hideElement", "showElement", "applyFeedFilters", "extractRedditSubredditFromCard", "isPostCard", "getFeedCardHref", "getFeedCardCreators"].map(extractFunction)
 ].join("\n"), context);
 
 context.__filters = [{ id: "g␟tag", baseGroupId: "g", site: "twitter", tagFilter: { mode: "include", tags: [{ name: "News & Politics" }], defaultConfidence: 4, blockUntagged: false }, effectVerdict: "dim", pageEffect: "block", tagCoverUntilTagged: false, enforce: true }];

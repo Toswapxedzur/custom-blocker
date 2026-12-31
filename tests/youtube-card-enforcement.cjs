@@ -19,6 +19,7 @@ const scripts = [
   section("function extractCreatorFromHref(", "function applySessionFilters("),
   section("function applySurfaceHides(", "function collectYouTubeCreatorIdentifiers("),
   "window.featureEvent = cbFeaturedPlayback; window.featureState = cbYoutubeLateFilters;",
+  "window.blockVideos = on => { latestSurfaceHides = getSurfaceHideSelectors('youtube', on ? ['block-videos'] : [], 'app'); };",
   "window.hideHome = on => { latestSurfaceHides = getSurfaceHideSelectors('youtube', on ? ['home-playlists'] : [], 'app'); applySurfaceHides(); };",
   "window.filters = async filters => { latestFeedFilters = filters; await applyFeedFilters(); ensureFeedObserver(); };",
   read("vault-classifier-tag-ui"), read("vault-classifier-youtube")
@@ -296,8 +297,18 @@ async function exercise(w) {
   assert.equal(pauses, 1, "released trailer");
   Object.defineProperty(trailer, "paused", {get: () => false});
   Object.defineProperty(trailer, "readyState", {get: () => 3});
+  w.blockVideos(true);
+  await w.filters([]);
+  assert(pauses > 1, "destination hides pause currently playing trailers");
+  const beforeReplay = pauses;
+  trailer.dispatchEvent(new w.Event("playing"));
+  assert.equal(pauses, beforeReplay + 1, "destination also stops autoplay");
+  w.blockVideos(false);
+  await w.filters([]);
+  trailer.dispatchEvent(new w.Event("playing"));
+  assert.equal(pauses, beforeReplay + 1, "released destination");
   await w.filters([filter]);
-  assert(pauses > 1, "reactivated rule pauses current media");
+  assert(pauses > beforeReplay + 1, "reactivated rule pauses current media");
   const update = {platform:"youtube", entryID:key(55)};
   w.dispatchEvent(new w.Event("yt-navigate-finish"));
   const container = trailer.parentNode;
