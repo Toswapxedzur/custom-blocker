@@ -1486,10 +1486,27 @@ const destinationCards = {
 const destinationBody = 'blockquote,[contenteditable="true"],#description,#content-text,#home-content-text,[data-testid="tweetText"],[data-testid="postText"],[data-ad-preview="message"]';
 
 function destinationTarget(link, site, id) {
+  // Some directory links cover only the title or thumbnail. Hide the
+  // dedicated tile with its associated controls, never a whole directory.
+  if (link.closest(destinationBody)) return link;
+  if (site === "discord" && id === "block-explore") {
+    const guild = link.closest('article[class*="guildItemContainer_"]');
+    return guild && link.matches("h2 a") && guild.querySelectorAll("a[href]").length === 1 ? guild : link;
+  }
+  if (site === "pixelfed" && id === "block-posts") {
+    const tile = link.closest(".grid > .aspect-square");
+    if (tile) return link.matches(".bg-tile > a") && tile.querySelectorAll("a[href]").length === 1 ? tile : link;
+  }
+  if (site === "rumble" && (id === "block-videos" || id === "block-shorts")) {
+    const video = link.closest("rum-card-video,rum-card-short");
+    if (video) {
+      const primary = video.querySelector("rum-video-poster a[href]") || video.querySelector(".rum-card-video__title a[href],.rum-card-short__title a[href]");
+      return primary === link ? video : link;
+    }
+  }
   // Topic links, community links, directories etc. often occur in a byline.
   if (!["block-playables","block-shorts","block-posts","block-playlists","block-videos","block-clips",
-        "block-reels","block-notes","block-pins","block-live","block-photos","block-series"].includes(id)
-      || link.closest(destinationBody)) return link;
+        "block-reels","block-notes","block-pins","block-live","block-photos","block-series"].includes(id)) return link;
   const feed = PLATFORM_PROFILES[site]?.feed;
   // Use dedicated item hosts, never a generic list, feed or clickable ancestor.
   const selector = destinationCards[site] || feed?.containerSelectors?.filter(s =>
@@ -1530,23 +1547,42 @@ const contentLinkCache = new WeakMap();
 // A grid, unlike a dedicated Shorts shelf, can also contain regular videos.
 const youtubeGuideHosts = "ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer,ytd-pivot-bar-item-renderer";
 const youtubeControlHosts = youtubeGuideHosts + ",yt-chip-cloud-chip-renderer,yt-tab-shape";
-const youtubeTabTypes = new Map([
-  ["Shorts", "block-shorts"], ["Posts", "block-posts"], ["Community", "block-posts"],
-  ["Playlists", "block-playlists"], ["Live", "block-live"]
-]);
+// YouTube chooses its own UI language independently of Vault. Only use
+// exact labels inside known controls when no destination is available.
+const youtubeTabTypes = new Map();
+for (const [id, labels] of [
+  ["block-shorts", ["Shorts", "ショート", "쇼츠", "短视频", "短影片", "短片", "วิดีโอสั้น"]],
+  ["block-posts", ["Posts", "Community", "投稿", "コミュニティ", "게시물", "커뮤니티", "帖子", "貼文", "社群", "社区",
+    "Publicaciones", "Comunidad", "Publicações", "Comunidade", "Communauté", "Beiträge", "Post", "Posty",
+    "Berichten", "Записи", "Сообщество", "Gönderiler", "Bài đăng", "Postingan", "โพสต์", "المنشورات", "पोस्ट"]],
+  ["block-playlists", ["Playlists", "再生リスト", "재생목록", "播放列表", "播放清單", "Listas de reproducción",
+    "Playlist", "Playlisty", "Afspeellijsten", "Плейлисты", "Oynatma listeleri", "Danh sách phát", "เพลย์ลิสต์",
+    "قوائم التشغيل", "प्लेलिस्ट", "প্লেলিস্ট", "ਪਲੇਲਿਸਟਾਂ"]],
+  ["block-live", ["Live", "ライブ", "라이브", "直播", "En directo", "En vivo", "En direct", "Ao vivo", "Dal vivo",
+    "Na żywo", "Трансляции", "Canlı", "Trực tiếp", "Siaran langsung", "สด", "بث مباشر", "लाइव", "লাইভ", "ਲਾਈਵ"]]
+]) for (const label of labels) youtubeTabTypes.set(label, id);
+
+const youtubeControlSelectors = new Set(Array.from(youtubeTabTypes.values(), id => CONTENT_LINK_PREFIX + id));
+function isYouTubeShortsLabel(label) {
+  return youtubeTabTypes.get(label?.trim()) === "block-shorts";
+}
 function addYouTubeControls(targets, ids) {
   // Channel tabs use tab-title and a router action rather than anchors.
   for (const tab of document.querySelectorAll('ytd-tabbed-page-header yt-tab-shape[tab-title]:not([href])')) {
-    if (!tab.querySelector("[href]") && ids.includes(youtubeTabTypes.get(tab.getAttribute("tab-title")))) targets.add(tab);
+    if (!tab.querySelector("[href]") && ids.includes(youtubeTabTypes.get(tab.getAttribute("tab-title").trim()))) targets.add(tab);
   }
   if (ids.includes("block-shorts")) addYouTubeShortsSurfaces(targets);
 }
 function addYouTubeShortsSurfaces(targets) {
   for (const item of document.querySelectorAll(youtubeGuideHosts)) {
-    if (item.querySelector('a:not([href]):is([title="Shorts"],[aria-label="Shorts"])')) targets.add(item);
+    for (const action of item.querySelectorAll("a:not([href])")) {
+      if (isYouTubeShortsLabel(action.title) || isYouTubeShortsLabel(action.getAttribute("aria-label"))) {
+        targets.add(item.querySelector("a[href]") ? action : item);
+      }
+    }
   }
   for (const chip of document.querySelectorAll('yt-chip-cloud-chip-renderer')) {
-    if (chip.querySelector('button[role="tab"]')?.textContent.trim() === "Shorts") targets.add(chip);
+    if (isYouTubeShortsLabel(chip.querySelector('button[role="tab"]')?.textContent)) targets.add(chip);
   }
   for (const shelf of document.querySelectorAll("grid-shelf-view-model,ytd-reel-shelf-renderer,ytd-rich-shelf-renderer[is-shorts]")) {
     const links = [...shelf.querySelectorAll("a[href]")];
@@ -1613,7 +1649,7 @@ function ensureFeedObserver() {
   }
   const watchLinks = getCurrentFeedSite() === "youtube" || latestSurfaceHides.some(s => s.startsWith(CONTENT_LINK_PREFIX));
   const watchYouTubeControls = getCurrentFeedSite() === "youtube" &&
-    [...youtubeTabTypes.values()].some(id => latestSurfaceHides.includes(CONTENT_LINK_PREFIX + id));
+    latestSurfaceHides.some(s => youtubeControlSelectors.has(s));
   if (feedObserver && feedObservesLinks === watchLinks && feedObservesYouTubeControls === watchYouTubeControls) return;
   feedObservesYouTubeControls = watchYouTubeControls;
   if (feedObserver) feedObserver.disconnect();

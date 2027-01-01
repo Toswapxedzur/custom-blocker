@@ -1039,7 +1039,7 @@ const CONTENT_DESTINATIONS = {
     posts: /^\/(?:(?:r|user)\/[^/]+\/)?comments\/[a-z0-9]+(?:\/|$)/i,
     photos: /^\/gallery\/[a-z0-9]+(?:\/|$)/i,
     popular: /^\/r\/(?:popular|all)(?:\/|$)/i,
-    communities: /^\/r\/[^/]+\/?$/i
+    communities: /^\/r\/(?!(?:popular|all)\/?$)[^/]+\/?$/i
   },
   discord: {
     explore: /^\/(?:servers|discovery)(?:\/|$)/,
