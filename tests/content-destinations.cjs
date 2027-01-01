@@ -26,6 +26,8 @@ const script = [
 ].join("\n");
 const html = '<section id="surfaceHidesSection"><p id="surfaceHidesTitle"></p><p id="surfaceHidesHelp"></p><div id="surfaceHidesList"></div></section><a id="item" style="display:flex!important"></a>';
 const locales = fs.readdirSync(path.join(root,"translation")).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(read("translation/"+f)));
+assert.equal(locales.length, 20);
+assert(locales.every(l => l["platform.authorMode.nobody"] && !l["platform.authorMode.nobody"].includes("{noun}") && l["contentType.onlyHelp"]));
 let count = 0;
 for (const [site, row] of Object.entries(examples)) {
   const [host, ...paths] = row.split(" ");
@@ -106,6 +108,48 @@ assert.equal(w.document.querySelector("ytd-playlist-renderer").style.display,"no
 w.paint(["block-videos"]);
 assert.equal(w.document.querySelector("ytd-video-renderer").style.display,"none");
 assert.equal(w.document.querySelector("ytd-playlist-renderer").style.display,"");
+// Edge search uses a guide action with no href, an independent filter chip
+// and grid shelves. A mixed grid must keep its non-Shorts entries.
+w.document.body.innerHTML = `
+<ytd-guide-entry-renderer><a role="link" title="Shorts">Shorts</a></ytd-guide-entry-renderer>
+<ytd-guide-entry-renderer><a title="Shorts" href="/@shorts">Creator</a></ytd-guide-entry-renderer>
+<yt-chip-cloud-chip-renderer><button role="tab">Shorts</button></yt-chip-cloud-chip-renderer>
+<yt-chip-cloud-chip-renderer><button role="tab">Videos</button></yt-chip-cloud-chip-renderer>
+<grid-shelf-view-model><h2>Shorts</h2><ytm-shorts-lockup-view-model-v2><a href="/shorts/a">first</a></ytm-shorts-lockup-view-model-v2></grid-shelf-view-model>
+<grid-shelf-view-model><a href="/shorts/b">clip</a><a href="/watch?v=regular">ordinary</a></grid-shelf-view-model>
+<grid-shelf-view-model><a href="https://other.example/shorts/a">external</a></grid-shelf-view-model>`;
+const shortsUI = () => [...w.document.querySelectorAll("ytd-guide-entry-renderer,yt-chip-cloud-chip-renderer,grid-shelf-view-model")].map(el=>el.style.display === "none");
+w.paint(["block-shorts"]);
+assert.deepEqual(shortsUI(),[true,false,true,false,true,false,false]);
+assert.equal(w.document.querySelector('[href="/shorts/b"]').style.display,"none");
+w.document.querySelector("grid-shelf-view-model a").href="/watch?v=reused";
+w.document.querySelector("yt-chip-cloud-chip-renderer button").textContent="Live";
+w.paint(["block-shorts"]);
+assert.deepEqual(shortsUI(),[true,false,false,false,false,false,false]);
+w.paint([]);
+assert.deepEqual(hidden(),[]);
+w.document.body.innerHTML = html;
+w.render({groupType:"youtube"}, {surfaceHides:["comments"]}, true, true);
+assert(w.document.querySelector('[value="comments"]').disabled);
+assert.deepEqual([...w.selected()], ["comments"]);
+assert(!w.document.querySelector('[value="block-playables"]').disabled);
+w.render({groupType:"youtube"}, {surfaceHides:["comments"]}, true, false);
+assert(!w.document.querySelector('[value="comments"]').disabled);
+w.document.body.innerHTML = `
+<grid-shelf-view-model><ytd-post-renderer><div id="content-text">ordinary post <a href="/shorts/a">citation</a></div></ytd-post-renderer></grid-shelf-view-model>
+<grid-shelf-view-model><ytm-shorts-lockup-view-model><a href="/shorts/a">clip</a></ytm-shorts-lockup-view-model><ytd-video-renderer><button>watch</button></ytd-video-renderer></grid-shelf-view-model>
+<yt-tab-group-shape><yt-tab-shape tab-title="Live">Unrelated</yt-tab-shape></yt-tab-group-shape>
+<ytd-tabbed-page-header><yt-tab-shape tab-title="Live"><a href="/watch?v=abc">Live</a></yt-tab-shape></ytd-tabbed-page-header>`;
+w.paint(["block-shorts","block-live"]);
+assert.deepEqual(hidden(),["citation","clip"]);
+w.paint([]);
+w.document.body.innerHTML = '<ytd-tabbed-page-header><yt-tab-group-shape>' +["Home","Shorts","Videos","Playlists","Live","Posts"].map(name=>'<yt-tab-shape tab-title="'+name+'">'+name+'</yt-tab-shape>').join("")+'</yt-tab-group-shape></ytd-tabbed-page-header><yt-tab-shape tab-title="Posts">unrelated</yt-tab-shape>';
+w.paint(["block-shorts","block-live","block-playlists","block-posts"]);
+assert.deepEqual(hidden(),["Shorts","Playlists","Live","Posts"]);
+w.paint(["block-posts"]);
+assert.deepEqual(hidden(),["Posts"]);
+w.paint([]);
+assert.deepEqual(hidden(),[]);
 w.close();
 const {window:reddit} = new JSDOM('<shreddit-post><a href="/gallery/abc"></a><div slot="post-media-container"></div></shreddit-post><shreddit-post><p slot="text-body"><a href="/gallery/def"></a></p></shreddit-post>', {url:"https://www.reddit.com/",runScripts:"outside-only"});
 reddit.eval(script);
@@ -136,4 +180,42 @@ for (const [host,markup,id,selector] of [
   assert.equal(page.document.querySelector(selector).style.display,"none",host);
   page.close();
 }
-console.log("PASS", count, "switches on", Object.keys(examples).length, "platforms,", locales.length, "locales, editor, links, reuse and restoration");
+async function checkHydration() {
+  const {window:page} = new JSDOM(
+    '<yt-chip-cloud-chip-renderer><button>Shorts</button></yt-chip-cloud-chip-renderer>' +
+    '<ytd-tabbed-page-header><yt-tab-shape>Live</yt-tab-shape></ytd-tabbed-page-header><p>clock</p>',
+    {url:"https://www.youtube.com/@test",runScripts:"outside-only"});
+  page.eval([
+    script,
+    section("content.js","changedFeedRoots","applyFeedFilters").replace(/async\s*$/, ""),
+    section("content.js","ensureFeedObserver","stopFeedObserver"),
+    "let feedObserver, feedObservesLinks=false, feedObservesYouTubeControls=false, latestFeedFilters=[], latestExposedGroupIds=[];",
+    "const feedExposureCounts=new Map(); window.scans=0;",
+    "function scheduleApplyFeedFilters() { window.scans++; applySurfaceHides(); }",
+    "window.stopWatching = () => feedObserver.disconnect();",
+    "window.watch = ids => { paint(ids); ensureFeedObserver(); };"
+  ].join("\n"));
+  const chip = page.document.querySelector("yt-chip-cloud-chip-renderer");
+  const tab = page.document.querySelector("yt-tab-shape");
+  page.watch(["block-playables"]);
+  page.watch(["block-shorts","block-live"]);
+  chip.firstChild.setAttribute("role","tab");
+  tab.setAttribute("tab-title","Live");
+  await Promise.resolve();
+  assert.equal(chip.style.display, "none");
+  assert.equal(tab.style.display, "none");
+  const scans = page.scans;
+  page.document.querySelector("p").firstChild.data = "01:23";
+  await Promise.resolve();
+  assert.equal(page.scans,scans);
+  tab.setAttribute("tab-title","Home");
+  chip.firstChild.firstChild.data = "Videos";
+  await Promise.resolve();
+  assert.equal(chip.style.display, "");
+  assert.equal(tab.style.display, "");
+  page.stopWatching();
+  page.close();
+}
+checkHydration().then(() => {
+  console.log("PASS", count, "switches on", Object.keys(examples).length, "platforms,", locales.length, "locales, editor, links, reuse and restoration");
+}).catch(error => { console.error(error); process.exitCode = 1; });
