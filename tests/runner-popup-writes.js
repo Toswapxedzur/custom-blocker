@@ -272,6 +272,36 @@ async function runNativeEditorControls() {
   check("new editor groups use 30 minutes with a retired stored default", run(`createDefaultGroup("site").snoozeMinutes`) === 30);
   check("Settings no longer displays the snooze default", !html.includes("settingsDefaultSnoozeMinutes"));
 
+  // Save through the real editor conversion even if the mode is chosen
+  // before any control, then round-trip through the canonical sanitizer.
+  const result = run(`(() => {
+    const original = createDefaultGroup("youtube");
+    const entry = "youtube:second";
+    const peer = JSON.stringify(original.scopes);
+    const choose = (old, mode, hides, tag = "all") => {
+      const view = viewGroupOnPlatform(old, entry);
+      const edit = foldEntryIntoLines({...view, sourceMode:mode, sources:[], platformTagMode:tag, surfaceHides:hides});
+      return CBGroupScopes.sanitizeGroups([toStoredGroup(edit)])[0];
+    };
+    const empty = choose(original,"nobody",[]);
+    const play = choose(empty,"nobody",["block-playables"]);
+    const clear = choose(play,"nobody",[]);
+    const certain = choose(clear,"include",[]);
+    const tagged = choose(play,"nobody",["block-playables"],"include");
+    const only = choose(tagged,"nobody",["block-playables"]);
+    const own = group => group.scopes.filter(line => CBGroupScopes.lineBelongsTo(line,entry));
+    const read = group => viewGroupOnPlatform(group,entry);
+    return {
+      defaults: original.sourceMode === "all",
+      retained: [empty,clear].every(g => own(g).length === 1 && own(g)[0].surface === "pages" && own(g)[0].sourceMode === "include" && !own(g)[0].sources.length && read(g).sourceMode === "nobody"),
+      play: [play,only].every(g=>own(g).length === 1 && own(g)[0].shelf === "block-playables" && read(g).sourceMode === "nobody" && read(g).platformTagMode === "all"),
+      certain: read(certain).sourceMode === "include" && own(certain).length === 2,
+      tags: read(tagged).platformTagMode === "include",
+      sibling: [empty,play,clear,certain,tagged,only].every(g=>JSON.stringify(g.scopes.filter(l=>!l.entryID)) === peer)
+    };
+  })()`);
+  for (const [name,ok] of Object.entries(result)) check("content-only mode " + name, ok, result);
+
   // A policy edit on one group.
   run(`state.selectedGroupId = "a1"; state.drafts.a1 = { allowedMinutes: "20", mode: "after-minutes" };`);
   await run("autosaveSelectedGroup()");

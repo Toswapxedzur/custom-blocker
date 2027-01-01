@@ -106,7 +106,7 @@ let heartbeatIntervalId = null;
 let lastHeartbeatAt = Date.now();
 let lastKnownUrl = location.href;
 let refreshDebounceTimeoutId = null;
-let feedObserver = null, feedObservesLinks = false;
+let feedObserver = null, feedObservesLinks = false, feedObservesYouTubeControls = false;
 let feedApplyRafId = null;
 let latestFeedFilters = [];
 let latestSurfaceHides = [];
@@ -1242,6 +1242,13 @@ function changedFeedRoots(records) {
   const selector = [...(profile?.cardSelectors || []), ...(profile?.containerSelectors || [])].join(",");
   for (const record of records) {
     const target = record.target?.nodeType === 1 ? record.target : record.target?.parentElement;
+    // Restrict the extra YouTube observations to its controls. Changing a
+    // playback clock or an unrelated aria-label must not rescan the feed.
+    if (record.type === "characterData" || (record.type === "attributes" && record.attributeName !== "href")) {
+      if (feedObservesYouTubeControls && target?.closest?.(youtubeControlHosts)) roots.add(target);
+      continue;
+    }
+    if (feedObservesYouTubeControls && record.type === "childList" && target?.closest?.(youtubeControlHosts)) roots.add(target);
     let card = null; try { card = selector && target?.closest?.(selector); } catch {}
     if (target && (record.attributeName === "href" || record.removedNodes?.length) &&
         latestSurfaceHides.some(s => s.startsWith(CONTENT_LINK_PREFIX))) roots.add(target);
@@ -1519,6 +1526,41 @@ function destinationTarget(link, site, id) {
 // Virtual feeds reuse anchors. Cache the parsed verdict only while the
 // resolved address, site and active switches are identical.
 const contentLinkCache = new WeakMap();
+// YouTube's expanded guide and search chips can be actions without an href.
+// A grid, unlike a dedicated Shorts shelf, can also contain regular videos.
+const youtubeGuideHosts = "ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer,ytd-pivot-bar-item-renderer";
+const youtubeControlHosts = youtubeGuideHosts + ",yt-chip-cloud-chip-renderer,yt-tab-shape";
+const youtubeTabTypes = new Map([
+  ["Shorts", "block-shorts"], ["Posts", "block-posts"], ["Community", "block-posts"],
+  ["Playlists", "block-playlists"], ["Live", "block-live"]
+]);
+function addYouTubeControls(targets, ids) {
+  // Channel tabs use tab-title and a router action rather than anchors.
+  for (const tab of document.querySelectorAll('ytd-tabbed-page-header yt-tab-shape[tab-title]:not([href])')) {
+    if (!tab.querySelector("[href]") && ids.includes(youtubeTabTypes.get(tab.getAttribute("tab-title")))) targets.add(tab);
+  }
+  if (ids.includes("block-shorts")) addYouTubeShortsSurfaces(targets);
+}
+function addYouTubeShortsSurfaces(targets) {
+  for (const item of document.querySelectorAll(youtubeGuideHosts)) {
+    if (item.querySelector('a:not([href]):is([title="Shorts"],[aria-label="Shorts"])')) targets.add(item);
+  }
+  for (const chip of document.querySelectorAll('yt-chip-cloud-chip-renderer')) {
+    if (chip.querySelector('button[role="tab"]')?.textContent.trim() === "Shorts") targets.add(chip);
+  }
+  for (const shelf of document.querySelectorAll("grid-shelf-view-model,ytd-reel-shelf-renderer,ytd-rich-shelf-renderer[is-shorts]")) {
+    const links = [...shelf.querySelectorAll("a[href]")];
+    const shortCard = "ytm-shorts-lockup-view-model-v2,ytm-shorts-lockup-view-model,yt-shorts-lockup-view-model,ytd-reel-item-renderer";
+    // A citation in a post (or a regular card waiting to hydrate) is not
+    // evidence of an all-Shorts shelf. Keep mixed grids visible.
+    if (!links.length || !links.every(link => link.closest(shortCard) && !link.closest(destinationBody)
+        && contentLinkCache.get(link)?.id === "block-shorts")) continue;
+    const children = shelf.querySelectorAll(destinationCards.youtube + ",.ytGridShelfViewModelGridShelfItem");
+    if ([...children].every(el => el.matches(shortCard) ||
+        (el.matches(".ytGridShelfViewModelGridShelfItem,ytd-rich-item-renderer") && el.querySelector(shortCard)))) targets.add(shelf);
+  }
+}
+
 function contentLinkTargets(site, ids) {
   const targets = new Set();
   const signature = [site, ...ids].join(",");
@@ -1537,6 +1579,7 @@ function contentLinkTargets(site, ids) {
     }
     if (cached.id) targets.add(destinationTarget(link, site, cached.id));
   }
+  if (site === "youtube") addYouTubeControls(targets, ids);
   // Home collections sometimes link straight to their first watch page.
   // Never classify a watch URL with a list parameter as a playlist page.
   if (site === "youtube" && ids.includes("block-playlists") && location.pathname === "/") {
@@ -1569,14 +1612,18 @@ function ensureFeedObserver() {
     return;
   }
   const watchLinks = getCurrentFeedSite() === "youtube" || latestSurfaceHides.some(s => s.startsWith(CONTENT_LINK_PREFIX));
-  if (feedObserver && feedObservesLinks === watchLinks) return;
+  const watchYouTubeControls = getCurrentFeedSite() === "youtube" &&
+    [...youtubeTabTypes.values()].some(id => latestSurfaceHides.includes(CONTENT_LINK_PREFIX + id));
+  if (feedObserver && feedObservesLinks === watchLinks && feedObservesYouTubeControls === watchYouTubeControls) return;
+  feedObservesYouTubeControls = watchYouTubeControls;
   if (feedObserver) feedObserver.disconnect();
   feedObservesLinks = watchLinks;
   feedObserver = new MutationObserver(records => { const roots = changedFeedRoots(records); if (roots.length) scheduleApplyFeedFilters(roots); });
   const root = document.body || document.documentElement;
   if (!root) return;
   feedObserver.observe(root, { childList: true, subtree: true,
-    ...(watchLinks ? { attributes: true, attributeFilter: ["href"] } : {}) });
+    ...(watchLinks ? { attributes: true, attributeFilter: watchYouTubeControls ? ["href", "title", "aria-label", "tab-title", "role"] : ["href"] } : {}),
+    characterData: watchYouTubeControls });
 }
 
 function stopFeedObserver() {

@@ -2066,7 +2066,7 @@ function applyPlatformRulesHeader(groupType) {
 function rebuildAuthorModeOptions(type) {
   const isTwitter = type === "twitter";
   const noun = type === "reddit" ? t("platform.nounSubreddits") : isTwitter ? t("platform.nounAccounts") : t("platform.nounAuthors");
-  const modes = ["all", "include", "exclude", ...(isTagFilterCompatible(type) ? ["tags-include", "tags-exclude"] : [])];
+  const modes = ["all", "include", "exclude", "nobody", ...(isTagFilterCompatible(type) ? ["tags-include", "tags-exclude"] : [])];
 
   const previous = platformAuthorModeField.value;
   platformAuthorModeField.innerHTML = "";
@@ -2144,7 +2144,7 @@ function readSurfaceHidesFromForm() {
 
 // Render the platform's verified content-control matrix. Each entry maps to a
 // registry surfaceHides id; toggling persists into the group's draft.
-function renderSurfaceHides(group, draft, editable) {
+function renderSurfaceHides(group, draft, editable, controlsOnly = false) {
   if (!surfaceHidesSection || !surfaceHidesList) {
     return;
   }
@@ -2178,7 +2178,8 @@ function renderSurfaceHides(group, draft, editable) {
     input.type = "checkbox";
     input.value = entry.id;
     input.checked = enabled.has(entry.id);
-    input.disabled = !editable;
+    const needsSource = controlsOnly && surfaceHideEntryScope(entry) === "entry";
+    input.disabled = !editable || needsSource;
     input.addEventListener("change", async () => {
       // Some hides (e.g. hiding ads) can violate platform Terms of Service and
       // risk the account — warn and require confirmation every time they're
@@ -2209,7 +2210,7 @@ function renderSurfaceHides(group, draft, editable) {
     if (surfaceHideEntryScope(entry) === "entry") {
       const hint = document.createElement("span");
       hint.className = "surface-hide-hint";
-      hint.textContent = t("surfaceHide.scopeEntry");
+      hint.textContent = needsSource ? " (" + t("contentType.needsSource") + ")" : t("surfaceHide.scopeEntry");
       text.appendChild(hint);
     }
 
@@ -2715,7 +2716,17 @@ function toStoredGroup(group) {
 // The entry in view's form fields become that entry's lines; the group's other
 // lines keep theirs. Only an edit of those fields does this.
 function foldEntryIntoLines(group) {
-  return { ...group, scopes: CBGroupScopes.mergeFlatIntoScopes(group.scopes, group, activeEntryKey(group)) };
+  const entry = activeEntryKey(group);
+  let scopes = CBGroupScopes.mergeFlatIntoScopes(group.scopes, group, entry);
+  // An empty entry would disappear on autosave if the user picks this mode
+  // before ticking a switch. Keep a nonmatching page line until a control is
+  // selected. No new storage fields or feed filters are needed.
+  if (isPlatformAuthorGroupType(group.groupType) && group.sourceMode === "nobody" &&
+      !scopes.some(line => CBGroupScopes.lineBelongsTo(line, entry))) {
+    scopes = CBGroupScopes.mergeFlatIntoScopes(group.scopes, { ...group, sourceMode: "include", sources: [] }, entry)
+      .filter(line => line.surface !== "items" || !CBGroupScopes.lineBelongsTo(line, entry));
+  }
+  return { ...group, scopes };
 }
 
 // The group with the draft applied, never throwing: invalid fields keep their
@@ -3863,7 +3874,8 @@ function renderEditorFields(now) {
   }
   platformVideoCard.classList.toggle("hidden", !usesAuthorAxis);
   discordSettingsCard.classList.toggle("hidden", !isDiscordGroup);
-  renderSurfaceHides(group, draft, entryEditable);
+  const controlsOnly = usesAuthorAxis && platformAuthorModeField.value === "nobody";
+  renderSurfaceHides(group, draft, entryEditable, controlsOnly);
   if (fallbackUrlSection) {
     fallbackUrlSection.classList.toggle("hidden", isCustomGroup);
   }
@@ -3903,10 +3915,15 @@ function renderEditorFields(now) {
   blockingRulesField.disabled = !editable || !isCustomGroup;
   const currentAuthorMode = normalizeSourceMode(platformAuthorModeField.value);
   const authorModeUsesList = !platformAuthorModeField.value.startsWith("tags-") && sourceModeUsesList(currentAuthorMode); // include/exclude
+  if (controlsOnly) {
+    platformAuthorModeHelp.textContent = t("contentType.onlyHelp");
+    platformVideoModeRow.classList.add("hidden");
+    pageActionRow?.classList.add("hidden");
+  }
   // Show the author list only for include/exclude.
   platformAuthorsBlock.classList.toggle("hidden", !usesAuthorAxis || !authorModeUsesList);
   platformAuthorsField.disabled = !entryEditable || !usesAuthorAxis || !authorModeUsesList;
-  platformVideoModeField.disabled = !entryEditable || !isPlatformVideoGroup;
+  platformVideoModeField.disabled = controlsOnly || !entryEditable || !isPlatformVideoGroup;
   platformAuthorModeField.disabled = !entryEditable || !usesAuthorAxis;
   discordModeField.disabled = !entryEditable || !isDiscordGroup;
   discordTargetsField.disabled = !entryEditable || !isDiscordGroup || discordModeField.value === "all";
@@ -4318,12 +4335,19 @@ function platformKeyLabel(key) {
 // entry's lines, and the flat form fields of `key`.
 function viewGroupOnPlatform(stored, key) {
   const entry = CBGroupScopes.normalizeEntryKey(key);
+  const flat = CBGroupScopes.flatFromScopes(stored, entry);
+  const lines = (stored.scopes || []).filter(line => CBGroupScopes.lineBelongsTo(line, entry));
+  // Distinguish the idle page-only entry from "certain creators", which
+  // always writes both the item and page lines, even for an empty list.
+  if (lines.length === 1 && lines[0].surface === "pages" && flat.sourceMode === "include" && !flat.sources.length) {
+    flat.sourceMode = "nobody";
+  }
   return {
     ...stored,
     groupType: ["site", "apps"].includes(CBGroupScopes.entryPlatform(entry)) ? "site" : CBGroupScopes.entryPlatform(entry),
     storedGroupType: stored.groupType,
     entryView: entry,
-    ...CBGroupScopes.flatFromScopes(stored, entry)
+    ...flat
   };
 }
 
