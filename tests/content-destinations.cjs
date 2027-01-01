@@ -150,6 +150,15 @@ w.paint(["block-posts"]);
 assert.deepEqual(hidden(),["Posts"]);
 w.paint([]);
 assert.deepEqual(hidden(),[]);
+w.document.body.innerHTML = `
+<ytd-guide-entry-renderer><a></a><a aria-label="Shorts"></a></ytd-guide-entry-renderer>
+<ytd-guide-entry-renderer><a title="ショート"></a><a href="/@author">Creator</a></ytd-guide-entry-renderer>`;
+w.paint(["block-shorts"]);
+assert.equal(w.document.querySelector("ytd-guide-entry-renderer").style.display,"none");
+assert.equal(w.document.querySelector("a[title]").style.display,"none");
+assert.equal(w.document.querySelector("a[href]").closest("[data-cb-surface-hidden]"),null);
+w.paint([]);
+assert.deepEqual(hidden(),[]);
 w.close();
 const {window:reddit} = new JSDOM('<shreddit-post><a href="/gallery/abc"></a><div slot="post-media-container"></div></shreddit-post><shreddit-post><p slot="text-body"><a href="/gallery/def"></a></p></shreddit-post>', {url:"https://www.reddit.com/",runScripts:"outside-only"});
 reddit.eval(script);
@@ -179,6 +188,64 @@ for (const [host,markup,id,selector] of [
   page.paint([id]);
   assert.equal(page.document.querySelector(selector).style.display,"none",host);
   page.close();
+}
+for (const [names,labels] of [
+  [["ショート","ライブ","再生リスト","投稿"],["ホーム","動画"]],
+  [["Shorts","直播","播放清單","貼文"],["首頁","影片"]],
+  [["短视频","直播","播放列表","帖子"],["首页","视频"]],
+  [["쇼츠","라이브","재생목록","게시물"],["홈","동영상"]],
+  [["Shorts","En directo","Listas de reproducción","Publicaciones"],["Inicio","Vídeos"]]
+]) {
+  const {window:page} = new JSDOM('<ytd-tabbed-page-header>' + [...names,...labels].map(n=>'<yt-tab-shape tab-title="'+n+'">'+n+'</yt-tab-shape>').join("") +
+    '</ytd-tabbed-page-header><yt-chip-cloud-chip-renderer><button role="tab">'+names[0]+'</button></yt-chip-cloud-chip-renderer>' +
+    '<ytd-guide-entry-renderer><a aria-label="'+names[0]+'"></a></ytd-guide-entry-renderer>' +
+    '<ytd-guide-entry-renderer><a href="/@creator" title="'+names[0]+'"></a></ytd-guide-entry-renderer>',
+    {url:"https://www.youtube.com/@test",runScripts:"outside-only"});
+  page.eval(script);
+  for (const [i,id] of ["block-shorts","block-live","block-playlists","block-posts"].entries()) {
+    page.paint([id]);
+    const hidden = [...page.document.querySelectorAll('[data-cb-surface-hidden]')];
+    assert.deepEqual(hidden.map(e=>e.localName),i===0?["yt-tab-shape","yt-chip-cloud-chip-renderer","ytd-guide-entry-renderer"]:["yt-tab-shape"]);
+    assert.equal(hidden[0].textContent,names[i]);
+  }
+  page.paint([]);
+  assert.equal(page.document.querySelectorAll('[data-cb-surface-hidden]').length,0);
+  page.close();
+}
+for (const [url,id,markup] of [
+  ["https://discord.com/servers", "block-explore",
+    '<article id="item" class="guildItemContainer_ab"><h2><a href="/servers/test">Server</a></h2><img></article>' +
+    '<article id="keep"><h2><a href="/servers/test">Reference</a></h2></article>'],
+  ["https://rumble.com/", "block-videos",
+    '<rum-card-video id="item"><rum-video-poster><a href="/v123-title.html"></a></rum-video-poster><footer><a href="/c/abc">Creator</a></footer></rum-card-video>' +
+    '<rum-card-video id="keep"><a href="/v145-title.html">Reference</a><rum-video-poster><a href="/shorts/123">Short</a></rum-video-poster></rum-card-video>'],
+  ["https://rumble.com/", "block-shorts",
+    '<rum-card-short id="item"><rum-video-poster><a href="/shorts/abc"></a></rum-video-poster><footer>Creator</footer></rum-card-short>' +
+    '<rum-card-video id="keep"><a href="/shorts/b">Short</a><rum-video-poster><a href="https://other.example/c"></a></rum-video-poster></rum-card-video>'],
+  ["https://pixelfed.social/discover", "block-posts",
+    '<article><div class="grid"><div id="item" class="aspect-square"><div class="bg-tile"><a href="/p/a/123"><img></a><button></button></div></div>' +
+    '<div id="keep" class="aspect-square"><div class="bg-tile"><a href="/p/a/123">Reference</a><a href="/profile">Profile</a></div></div></div></article>']
+]) {
+  const {window:page} = new JSDOM(markup,{url,runScripts:"outside-only"});
+  page.eval(script);
+  const item=page.document.querySelector("#item"), keep=page.document.querySelector("#keep");
+  item.style.setProperty("display","grid","important");
+  page.paint([id]);
+  assert.equal(item.style.display,"none",url);
+  assert.equal(keep.closest("[data-cb-surface-hidden]"),null,url);
+  assert.equal(keep.querySelector("a").style.display,"none",url);
+  item.querySelector("a").href="/settings";
+  page.paint([id]);
+  assert.equal(item.style.display,"grid",url);
+  assert.equal(item.style.getPropertyPriority("display"),"important");
+  page.paint([]);
+  assert.equal(keep.querySelector("a").style.display,"");
+  page.close();
+}
+for(const path of ["/r/popular","/r/ALL/","/r/news/"]) {
+  const page={hostname:"www.reddit.com",url:"https://www.reddit.com"+path};
+  assert.equal(profiles.matchesContentPage("reddit","block-communities",page),path==="/r/news/");
+  assert.equal(profiles.matchesContentPage("reddit","block-popular",page),path!=="/r/news/");
 }
 async function checkHydration() {
   const {window:page} = new JSDOM(
